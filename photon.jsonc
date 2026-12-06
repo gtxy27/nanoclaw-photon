@@ -1,0 +1,52 @@
+{
+  "$schema": "https://photon.codes/schema/template/v1.json",
+  "specVersion": 1,
+  "compatibilityDate": "2026-10-13",
+
+  "name": "nanoclaw",
+  "version": "0.1.0",
+  "title": "NanoClaw",
+  "description": "Self-hosted personal AI agent in isolated containers across iMessage, WhatsApp Business, Telegram, SMS, and Email.",
+  "icon": "./icon.svg",
+  "categories": ["assistant", "agent"],
+  "author": { "name": "Photon", "url": "https://photon.codes" },
+  "license": "MIT",
+  "links": {
+    "source": "https://github.com/nanocoai/nanoclaw",
+    "docs": "./README.md",
+  },
+
+  "channels": [
+    { "type": "imessage", "lines": ["shared", "dedicated"], "defaultLine": "shared" },
+    { "type": "whatsapp_business" },
+    { "type": "telegram" },
+    { "type": "sms" },
+    { "type": "email" },
+  ],
+
+  // NanoClaw opens an outbound Socket.IO stream to Photon and runs agent sessions in local Docker containers.
+  "delivery": { "type": "stream" },
+
+  "bindings": {
+    "PHOTON_PROJECT_ID": "photon.project.id",
+    "PHOTON_API_KEY": "photon.project.secret",
+    "PHOTON_API_ORIGIN": "photon.api.url",
+    "PHOTON_ALLOWED_USERS": "photon.owner.phones",
+  },
+
+  "vars": {
+    "ANTHROPIC_API_KEY": {
+      "type": "secret",
+      "required": false,
+      "title": "Anthropic API key",
+      "description": "Optional if you authenticate NanoClaw with a Claude subscription during local setup.",
+      "link": "https://console.anthropic.com/settings/keys",
+      "placeholder": "Your Anthropic API key",
+    },
+  },
+
+  "selfRun": {
+    "guide": "./README.md#run-it-yourself",
+    "envFile": ".env",
+  },
+}

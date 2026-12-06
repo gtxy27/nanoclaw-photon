@@ -37,6 +37,58 @@ Spawn teammates from chat: every one gets its own bot identity, container, and m
 
 NanoClaw provides that same core functionality, but in a codebase small enough to understand: one host process and no microservices of its own. Agents run in their own Linux containers with filesystem isolation, not merely behind permission checks.
 
+## Run it yourself
+
+This template ships NanoClaw with the **Photon 2.0** multi-channel stream adapter preinstalled (`imessage`, `whatsapp_business`, `telegram`, `sms`, and `email`). NanoClaw opens one outbound Socket.IO connection to Photon (`https://api.photon.codes`) and runs each agent session in an isolated local Docker container — no public URL, tunnel, or Mac relay needed.
+
+### Prerequisites
+
+- **macOS, Linux, or Windows (WSL2)** with **Docker** running and reachable by your user
+- **Node.js 22+** and **pnpm 10+**
+
+### 1. Configure `.env`
+
+From the root of this checkout, create `.env` from `.env.example` and add the values from your project in the [Photon Beta dashboard](https://app.beta.photon.codes):
+
+```bash
+cp .env.example .env
+```
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `PHOTON_PROJECT_ID` | Yes | Your Photon 2.0 project ID (`pho_prj_...`). |
+| `PHOTON_API_KEY` | Yes | Project API key (`pho_sk_...`) with `project:read` and `project:write`. |
+| `PHOTON_ALLOWED_USERS` | Recommended | Comma-separated handles allowed to DM your agent as owner — E.164 phone numbers (`+14155550100`), email addresses (`you@example.com`), `telegram:<user_id>`, or `*` to allow public DMs without owner privileges. |
+| `PHOTON_API_ORIGIN` | No | Photon API origin (defaults to `https://api.photon.codes`). |
+| `ANTHROPIC_API_KEY` | No | Anthropic API key if not signing in with a Claude subscription during `nanoclaw.sh`. |
+
+### 2. Install, verify Photon 2.0, and start NanoClaw
+
+```bash
+pnpm install --frozen-lockfile
+pnpm run build
+
+# Verify your Photon 2.0 project credentials and inspect active lines / opt-in status
+pnpm exec tsx scripts/photon-v2-setup.ts verify
+
+# Run NanoClaw's local container & credential gateway setup (keeps your .env values)
+bash nanoclaw.sh
+```
+
+If your host gateway and agent image are already initialized (or you are restarting after updating `.env`), wire your `PHOTON_ALLOWED_USERS` handles and start the host directly:
+
+```bash
+pnpm exec tsx scripts/photon-v2-setup.ts wire
+pnpm start
+```
+
+### 3. Send your first message
+
+- **iMessage (shared line)**: Photon assigns an agent number to each paired phone or Apple ID email. Send **one iMessage** from your paired handle to that assigned number first to complete opt-in; NanoClaw marks it read, shows typing, and replies in the same thread.
+- **iMessage (dedicated line), SMS, WhatsApp Business, Telegram, Email**: Message your project's number, Telegram bot, or verified email domain from a handle listed in `PHOTON_ALLOWED_USERS`. NanoClaw checkpoints its Photon stream cursor in `data/photon-v2-state.json` and resumes automatically across restarts.
+
+> Already running an upstream NanoClaw v2 install? Run `/add-photon` inside Claude Code to install this same Photon 2.0 adapter as a self-contained NanoClaw skill.
+
 ## Quick Start
 
 > [!TIP]

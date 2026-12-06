@@ -74,12 +74,8 @@ ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 
 # ---- Bun runtime -------------------------------------------------------------
-# Install via the official script (handles multi-arch detection), then move
-# the binary to /usr/local/bin so the non-root `node` user can execute it.
-# The version check fails the build if the script installed anything but the pin.
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" && \
-    install -m 0755 /root/.bun/bin/bun /usr/local/bin/bun && \
-    rm -rf /root/.bun && \
+# Install the pinned Bun release from npm without executing remote shell scripts.
+RUN npm install -g "bun@${BUN_VERSION}" && \
     test "$(bun --version)" = "${BUN_VERSION}"
 
 # ---- agent-runner deps -------------------------------------------------------

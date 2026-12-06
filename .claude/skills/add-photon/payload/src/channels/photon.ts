@@ -1432,7 +1432,7 @@ export function createPhotonV2Adapter(
 
     // Best-effort read receipt where supported (iMessage / WhatsApp / Telegram).
     if (client) {
-      await client.projects
+      void client.projects
         .markMessageRead({
           path: { id: config.projectId, messageId: parsed.messageId },
           headers: { 'idempotency-key': `nanoclaw-read:${parsed.messageId}` },
