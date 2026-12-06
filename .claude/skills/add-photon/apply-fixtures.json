@@ -1,0 +1,23 @@
+{
+  "notes": "Conformance fixtures for scripts/skill-conformance.test.ts using fake shaped values only. Exercises both fresh credential entry (has_photon_creds=no) and preconfigured .env (has_photon_creds=yes, e.g. from Photon's template-registry .env).",
+  "scenarios": [
+    {
+      "name": "fresh-install",
+      "inputs": {
+        "photon_project_id": "pho_prj_000000000000000000000000",
+        "photon_api_key": "pho_sk_00000000000000000000000000000000",
+        "photon_allowed_users": "+14155550100,owner@example.com"
+      },
+      "exec": [
+        { "match": "PHOTON_PROJECT_ID=pho_prj_", "stdout": "no" }
+      ]
+    },
+    {
+      "name": "preconfigured-env",
+      "inputs": {},
+      "exec": [
+        { "match": "PHOTON_PROJECT_ID=pho_prj_", "stdout": "yes" }
+      ]
+    }
+  ]
+}

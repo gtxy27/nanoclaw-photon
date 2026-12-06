@@ -26,6 +26,7 @@
     "@onecli-sh/sdk": "2.2.1",
     "@openai/codex": "0.169.0",
     "@opencode-ai/sdk": "1.18.25",
+    "@photon-ai/api": "0.9.0",
     "@resend/chat-sdk-adapter": "0.3.0",
     "@types/qrcode": "1.5.6",
     "@types/ws": "8.18.1",
@@ -36,6 +37,7 @@
     "opencode-ai": "1.18.25",
     "pino": "9.6.0",
     "qrcode": "1.5.4",
+    "socket.io-client": "4.8.4",
     "spectrum-ts": "11.0.0",
     "vercel": "52.2.1",
     "wechat-ilink-client": "0.1.0",
@@ -171,6 +173,12 @@
         ".claude/skills/add-opencode/SKILL.md nc:dep manager:bun cwd:container/agent-runner when:opencode_core_ready=yes"
       ]
     },
+    "@photon-ai/api": {
+      "version": "0.9.0",
+      "sources": [
+        ".claude/skills/add-photon/SKILL.md nc:dep"
+      ]
+    },
     "@resend/chat-sdk-adapter": {
       "version": "0.3.0",
       "sources": [
@@ -232,6 +240,12 @@
         ".claude/skills/add-dial/SKILL.md nc:dep",
         ".claude/skills/add-signal/SKILL.md nc:dep",
         ".claude/skills/add-whatsapp/SKILL.md nc:dep"
+      ]
+    },
+    "socket.io-client": {
+      "version": "4.8.4",
+      "sources": [
+        ".claude/skills/add-photon/SKILL.md nc:dep"
       ]
     },
     "spectrum-ts": {
