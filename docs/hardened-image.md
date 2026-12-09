@@ -18,11 +18,12 @@ Isolation already keeps a misbehaving agent away from your machine; this is the 
 the reason it exists: the software the agent *uses* is worth patching too. Chromium alone is tens
 of millions of lines you did not write and do not track.
 
-Fetching ours needs no configuration — the image for each release is listed in
-`agent-images.json` (see [Which image a release gets](#which-image-a-release-gets)) and the
-account service is built in. Sign in and setup does the rest. It needs a free NanoClaw account;
-see [With a NanoClaw account](#with-a-nanoclaw-account) for what that involves and what it
-records.
+This Photon template ships no hardened image reference: `versions.json` has no `agent-image`
+pin and there is no release-to-image list, so setup never fetches NanoClaw's image on its own.
+To use one, set `NANOCLAW_AGENT_IMAGE_REF` to a digest-pinned reference (see
+[Which image a release gets](#which-image-a-release-gets)). NanoClaw's own image needs a free
+NanoClaw account; see [With a NanoClaw account](#with-a-nanoclaw-account) for what that involves
+and what it records.
 
 It is roughly an 800 MB download, served from `us-east-1` with no CDN in front of it, so how long
 it takes is mostly a question of your link to Virginia. Close by it is quick; from Europe or Asia
@@ -102,18 +103,11 @@ If you point this at your own registry you need none of these beyond
 
 ## Which image a release gets
 
-The hardened image is built from each release after it ships, so it can't be inside the release
-itself. Instead, `agent-images.json` on `main` lists each release's image once it is built,
-verified and signed.
-
-A pull takes the image for the newest release in the install's history that has one, read from
-the official remote's `main` (`upstream`, or `origin` when it is `nanocoai/nanoclaw`). Until a
-new release's image is listed, it takes the previous release's image, which may warn about a
-lockfile mismatch; `--refresh` (below) moves the install onto the new one once it's listed.
-With no listed release at all, the pull falls back to the `agent-image` pin in `versions.json`.
-`NANOCLAW_AGENT_IMAGE_REF` overrides all of this. A fork that pointed the `versions.json` pin at
-its own mirror should move that reference to `NANOCLAW_AGENT_IMAGE_REF`, since the list comes
-first.
+Upstream NanoClaw lists each release's hardened image in an `agent-images.json` on its `main`.
+This template does not read that list, even when an `upstream` remote exists: a pull uses
+`NANOCLAW_AGENT_IMAGE_REF` (environment, then `.env`), then the `agent-image` pin in
+`versions.json`, which this template leaves empty. With neither set there is nothing to pull and
+setup builds the image locally.
 
 ## Architecture
 

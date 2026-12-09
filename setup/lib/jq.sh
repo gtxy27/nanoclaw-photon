@@ -72,6 +72,10 @@ ensure_jq() {
   cmd=$(jq_install_command)
   [ -n "$cmd" ] || return 1
   jq_waits_on_upgrade && return 1
+  # Nothing is installed without the user's yes to the exact command:
+  # nanoclaw.sh asks, then exports NANOCLAW_PREREQ_INSTALL_OK=1. On a
+  # never-synced Arch the yes to the full system upgrade (checked above) is it.
+  jq_needs_pacman_upgrade || [ "${NANOCLAW_PREREQ_INSTALL_OK:-}" = 1 ] || return 1
   if jq_needs_sudo; then
     command -v sudo >/dev/null 2>&1 || return 1
     sudo="sudo -n"

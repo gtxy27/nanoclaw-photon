@@ -2,11 +2,11 @@
  * Offer Claude-assisted debugging when a setup step fails.
  *
  * Flow:
- *   1. Check `claude` is on PATH — if not, offer to install it via
- *      setup/install-claude.sh. Then check auth via `claude auth status`
- *      — if not signed in, offer to run `claude setup-token` (browser
- *      OAuth with code-paste fallback for headless/remote systems).
- *      If either is declined or fails, silently skip.
+ *   1. Check `claude` is on PATH — if not, say where to install it and
+ *      skip. Then check auth via `claude auth status` — if not signed in,
+ *      offer to run `claude setup-token` (browser OAuth with code-paste
+ *      fallback for headless/remote systems). If that is declined or
+ *      fails, silently skip.
  *   2. Ask the user for consent ("Want me to ask Claude for a fix?").
  *   3. Build a minimal prompt: the one-paragraph situation, the failing
  *      step's name/message/hint, and a short list of *file references*
@@ -169,23 +169,9 @@ export function isClaudeReady(): boolean {
 
 export async function ensureClaudeReady(projectRoot: string): Promise<boolean> {
   if (!isClaudeInstalled()) {
-    const install = ensureAnswer(
-      await p.confirm({
-        message: 'Claude CLI is needed to diagnose this. Install it now?',
-        initialValue: true,
-      }),
-    );
-    if (!install) return false;
-
-    const code = spawnSync('bash', ['setup/install-claude.sh'], {
-      cwd: projectRoot,
-      stdio: 'inherit',
-    }).status;
-    if (code !== 0 || !isClaudeInstalled()) {
-      p.log.error("Couldn't install the Claude CLI.");
-      return false;
-    }
-    p.log.success('Claude CLI installed.');
+    // A prerequisite: setup never downloads and runs an installer script.
+    p.log.info('Claude Code can diagnose this once installed: https://code.claude.com/docs/en/setup');
+    return false;
   }
 
   if (!isClaudeAuthenticated()) {

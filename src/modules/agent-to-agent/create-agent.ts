@@ -117,11 +117,13 @@ export function createAgentHoldPayload(content: Record<string, unknown>): Record
   return { name, instructions: typeof content.instructions === 'string' ? content.instructions : null };
 }
 
-/** The approval card's template sentence: which template, and whether approving downloads it. */
+/** The approval card's template sentence: which template, and whether it is on this machine. */
 export function templateApprovalNote(content: Record<string, unknown>): string {
   const template = templateRef(content);
   if (!template) return '';
-  const source = hasLocalTemplate(template) ? 'already on this machine' : 'downloaded from the public template library';
+  const source = hasLocalTemplate(template)
+    ? 'already on this machine'
+    : 'not on this machine: approving fails until it is copied into templates/';
   return ` It will be built from the template "${template}" (${source}).`;
 }
 
@@ -187,9 +189,9 @@ export async function createAgent(
 }
 
 /**
- * Template branch: check the folder, fetch, then stamp. The fetch comes before
- * any DB write, so a failed download leaves nothing behind. Same authorization
- * caveat as performCreateAgent.
+ * Template branch: check the folder, find the local template, then stamp.
+ * Nothing is downloaded: a template that is not under templates/ is refused
+ * before any DB write. Same authorization caveat as performCreateAgent.
  */
 async function createFromTemplate(
   template: string,
@@ -201,17 +203,15 @@ async function createFromTemplate(
   notify: (text: string) => Promise<void>,
   options?: CreateAgentOptions,
 ): Promise<void> {
-  // Occupancy is checked here, after authorization, and before the fetch; the stamp checks again.
+  // Occupancy is checked here, after authorization, and before the lookup; the stamp checks again.
   if (!(await folderFor(name, notify, () => templateFolder(name)))) return;
 
-  let fetched: boolean;
-  let commit: string | undefined;
   try {
-    ({ fetched, commit } = await ensureTemplateLocal(template));
+    ensureTemplateLocal(template);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await notify(`Cannot create agent "${name}" from template "${template}": ${msg}. Nothing was created.`);
-    log.warn('create_agent template fetch failed', { template, err });
+    log.warn('create_agent template not available', { template, err });
     return;
   }
 
@@ -238,8 +238,6 @@ async function createFromTemplate(
     name,
     localName,
     template,
-    fetched,
-    commit,
     parent: sourceGroup.id,
   });
 }

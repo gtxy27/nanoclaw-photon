@@ -12,6 +12,7 @@ import { readEnvFile } from '../src/env.js';
 import { log } from '../src/log.js';
 import { getLaunchdLabel, getSystemdUnit } from '../src/install-slug.js';
 import { inspectCentralDb } from './central-db-inspection.js';
+import { photonConfigured } from './channels/initial-setup.js';
 import { inspectAgentImage, readImageSource } from './lib/registry-state.js';
 import { getServiceManager, isRoot } from './platform.js';
 import { emitStatus } from './status.js';
@@ -152,6 +153,7 @@ export async function run(_args: string[]): Promise<void> {
     'IMESSAGE_ENABLED',
     'PHOTON_PROJECT_ID',
     'PHOTON_PROJECT_SECRET',
+    'PHOTON_API_KEY',
   ]);
 
   const has = (key: string) => !!(process.env[key] || envVars[key]);
@@ -180,6 +182,8 @@ export async function run(_args: string[]): Promise<void> {
   if (has('IMESSAGE_ENABLED') || (has('PHOTON_PROJECT_ID') && has('PHOTON_PROJECT_SECRET'))) {
     channelAuth.imessage = 'configured';
   }
+  // This template's preinstalled `photon` channel: Photon 2.0 project ID + API key.
+  if (photonConfigured((key) => process.env[key] || envVars[key])) channelAuth.photon = 'configured';
 
   const configuredChannels = Object.keys(channelAuth);
 
@@ -292,7 +296,9 @@ export async function run(_args: string[]): Promise<void> {
  * the platform id doesn't exist until the bot is DM'd, so setup ends with
  * the channel configured but no group wired. Kept in lockstep with the
  * wireIfResolved call site in setup/auto.ts (its unresolved drop-through
- * leaves the channel configured but unwired).
+ * leaves the channel configured but unwired). Photon is not one: its owners
+ * are wired from PHOTON_ALLOWED_USERS when the service starts, so zero groups
+ * there means that required value is missing.
  */
 export const DEFER_WIRE_CHANNELS = new Set(['teams']);
 

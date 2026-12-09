@@ -20,23 +20,12 @@ set -euo pipefail
 
 output=${1:?output path required}
 
+# A prerequisite: setup never downloads and runs an installer script.
 if ! command -v claude >/dev/null 2>&1; then
-  echo "Claude Code CLI not found — installing it now (needed for subscription sign-in)…"
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  if ! bash "$SCRIPT_DIR/install-claude.sh"; then
-    echo >&2
-    echo "Couldn't install the Claude Code CLI automatically." >&2
-    echo "Install it manually with" >&2
-    echo "  curl -fsSL https://claude.ai/install.sh | bash" >&2
-    echo "and re-run setup." >&2
-    exit 1
-  fi
-  # install-claude.sh PATH additions are scoped to its own subshell; redo
-  # them here so the rest of this script can see the fresh `claude` binary.
-  if [ -d "$HOME/.local/bin" ] && [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
-    export PATH="$HOME/.local/bin:$PATH"
-  fi
-  hash -r 2>/dev/null || true
+  echo "Claude Code CLI not found (needed for subscription sign-in)." >&2
+  echo "Install it (https://code.claude.com/docs/en/setup) and re-run setup," >&2
+  echo "or choose another sign-in option." >&2
+  exit 1
 fi
 
 command -v script >/dev/null \

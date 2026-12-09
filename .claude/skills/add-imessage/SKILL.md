@@ -1,6 +1,6 @@
 ---
 name: add-imessage
-description: Add iMessage to NanoClaw — one channel, two backends. Local (this Mac's chat.db via the Chat SDK bridge; macOS + Full Disk Access) or Hosted iMessage (via photon.codes — native spectrum-ts with a device-login wizard; any OS, no Mac relay). Triggers on "add imessage", "connect imessage", "add photon", "imessage via photon", "native imessage".
+description: Add local iMessage to NanoClaw (this Mac's chat.db via the Chat SDK bridge; macOS + Full Disk Access). In the Photon template hosted iMessage is the preinstalled `photon` channel, configured in `.env` (docs/photon-setup.md), not this skill; this skill refuses the hosted backend. Triggers on "add local imessage", "native imessage".
 ---
 
 # Add iMessage
@@ -21,6 +21,18 @@ NanoClaw doesn't ship channels in trunk — this skill copies the unified
 `imessage` adapter in from the `channels` branch. Full reference:
 [docs/imessage.md](docs.md).
 
+> **Photon template: stop here for hosted iMessage.** This template's hosted
+> iMessage (and SMS, Telegram, WhatsApp Business, Email) is the preinstalled
+> **`photon`** channel (Photon 2.0). It is configured in `.env`: follow
+> [docs/photon-setup.md](../../../docs/photon-setup.md), then run
+> `pnpm exec tsx scripts/photon-v2-setup.ts verify`. This skill's hosted backend
+> is the legacy Photon 1.0 path (`spectrum-ts`, `PHOTON_PROJECT_SECRET`,
+> `scripts/photon-setup.ts`), which this template refuses: do not choose
+> `hosted`, and do not fetch the `channels` branch for it. Only the `local`
+> backend (this Mac's own iMessage account) remains, and it copies the adapter
+> from upstream's `channels` branch, so run it only when the user explicitly
+> asks for local iMessage.
+
 The mechanical steps under **Apply** carry `nc:` directive fences: an agent reads
 the prose and applies them, and a parser can apply them deterministically from
 the same document. Every directive is idempotent, so the whole skill is safe to
@@ -33,14 +45,14 @@ re-run; anything a parser can't apply falls back to the prose beside it.
 Pick the backend first — it decides which package gets installed and which
 walkthrough runs below (the other backend's steps are skipped):
 
-```nc:prompt backend validate:^(local|hosted)$
-How should iMessage run — `local` (this Mac's signed-in iMessage account; macOS only, needs Full Disk Access) or `hosted` (a managed line via photon.codes; works on any OS)?
+```nc:prompt backend validate:^local$
+iMessage in this template runs only as `local` (this Mac's signed-in iMessage account; macOS only, needs Full Disk Access). Hosted iMessage is the preinstalled `photon` channel: stop and follow docs/photon-setup.md instead. Type `local` to continue.
 ```
 
 The local backend only works on a Mac — it reads this machine's iMessage
 `chat.db` directly, and there is no such database off macOS. On any other OS,
-stop here and choose `hosted` instead; otherwise you'd write a local config
-that can never receive a message:
+stop here and use the preinstalled `photon` channel instead; otherwise you'd
+write a local config that can never receive a message:
 
 ```nc:run effect:check when:backend=local
 [ "$(uname)" = Darwin ]
@@ -169,6 +181,11 @@ bash setup/channels/imessage-configure.sh local
 ```
 
 ## Hosted backend: device login (via photon.codes)
+
+> **Not available in the Photon template.** Step 1 accepts only `local`, and
+> `scripts/photon-setup.ts` refuses to run here. Hosted iMessage is the
+> preinstalled `photon` channel: see [docs/photon-setup.md](../../../docs/photon-setup.md).
+> The steps below are kept for upstream installs only.
 
 The provisioning flow needs the phone number you send iMessages from — it
 registers that number with your project so the hosted line recognises you:

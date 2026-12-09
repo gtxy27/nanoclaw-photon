@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Setup helper: install-docker — bundles Docker install into one idempotent
-# script so /new-setup can run it without needing `curl | sh` in the allowlist
-# (pipelines split at matching time, and `sh` receiving stdin can't be
-# pre-approved safely).
+# Setup helper: install-docker — one idempotent script for a missing Docker.
+# On macOS it installs Docker Desktop with Homebrew, only once the user said
+# yes to that exact command (nanoclaw.sh asks, then exports
+# NANOCLAW_PREREQ_INSTALL_OK=1). On Linux Docker is a prerequisite: this stops
+# and says what to install, because setup never downloads and runs an
+# installer script.
 #
-# The script itself is the allowlisted unit; the pipes and sudo live inside
-# it. Starting the daemon (after install) stays separate — `open -a Docker`
-# and `sudo systemctl start docker` are already in the allowlist.
+# Starting the daemon stays separate (setup/container.ts).
 set -euo pipefail
 
 echo "=== NANOCLAW SETUP: INSTALL_DOCKER ==="
@@ -27,15 +27,19 @@ case "$(uname -s)" in
       echo "=== END ==="
       exit 1
     fi
+    if [ "${NANOCLAW_PREREQ_INSTALL_OK:-}" != 1 ]; then
+      echo "STATUS: failed"
+      echo "ERROR: Docker is not installed. Install Docker Desktop (brew install --cask docker, or https://docs.docker.com/get-docker/), then re-run setup."
+      echo "=== END ==="
+      exit 1
+    fi
     brew install --cask docker
     ;;
   Linux)
-    echo "STEP: docker-get-script"
-    # /bin/sh by absolute path: a foreign `sh` first on PATH must not run the installer.
-    curl -fsSL https://get.docker.com | /bin/sh
-    echo "STEP: usermod-docker-group"
-    sudo usermod -aG docker "$USER"
-    echo "NOTE: you may need to log out and back in for docker group membership to take effect"
+    echo "STATUS: failed"
+    echo "ERROR: Docker is not installed. Install Docker Engine (https://docs.docker.com/engine/install/) and add your user to the docker group (https://docs.docker.com/engine/install/linux-postinstall/), then re-run."
+    echo "=== END ==="
+    exit 1
     ;;
   *)
     echo "STATUS: failed"

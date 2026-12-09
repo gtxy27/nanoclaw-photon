@@ -26,14 +26,12 @@
  */
 import { spawn, spawnSync } from 'child_process';
 import { randomUUID } from 'crypto';
-import fs from 'fs';
 import * as os from 'os';
 import path from 'path';
 
 import * as p from '@clack/prompts';
 import k from 'kleur';
 
-import { BACK_TO_CHANNEL_SELECTION } from './lib/back-nav.js';
 import {
   withSetupLock,
   launchSlackJob,
@@ -41,16 +39,7 @@ import {
   slackJobFailure,
   slackJobStatus,
 } from '../src/community-portal/slack-job.js';
-// The pre-step-aware entry point consults each channel's registered wizard
-// extensions (setup/channels/companions.ts) before running its install skill
-// — the wizard itself stays free of channel-specific imports.
-import { runChannelSkillWithPreStep } from './channels/run-channel-skill.js';
-import {
-  channelDmLabel,
-  initialChannelOptions,
-  runInitialChannel,
-  type ChannelChoice,
-} from './channels/initial-setup.js';
+import { channelDmLabel, photonConfigured, type ChannelChoice } from './channels/initial-setup.js';
 import { runInheritScript } from './lib/inherit-script.js';
 import { offerPortalReminder, portalEnabled, runImagePortal } from './portal.js';
 import {
@@ -121,15 +110,7 @@ import { isValidTimezone } from '../src/timezone.js';
 import { DEFAULT_AGENT_PROVIDER, TEMPLATES_DIR } from '../src/config.js';
 import { SocketTransport } from '../src/cli/socket-client.js';
 import { heartbeatPath } from '../src/session-manager.js';
-import {
-  cloneRegistry,
-  ensureTemplateLocal,
-  listTemplatesFromDir,
-  readTemplateIndex,
-  type ClonedRegistry,
-  type LibraryTemplate,
-  type TemplateEntry,
-} from '../src/templates/library.js';
+import { listTemplatesFromDir, type TemplateEntry } from '../src/templates/library.js';
 import {
   applyTemplatePick,
   clearTemplatePick,
@@ -151,7 +132,6 @@ const LOGIN_EXIT_SKIPPED = 2;
 
 /** What the container step needs sudo for, and how to do it without setup. */
 const DOCKER_SUDO_COPY: Record<DockerSudoReason, { task: string; diy: string }> = {
-  install: { task: 'install Docker', diy: 'install Docker yourself first' },
   start: { task: 'start Docker', diy: 'start Docker yourself first' },
   group: {
     task: 'add you to the docker group',
@@ -341,7 +321,7 @@ async function main(): Promise<void> {
         await fail(
           'container',
           "Docker isn't available.",
-          'Install Docker Desktop (or start it if already installed), then retry.',
+          'Install Docker (https://docs.docker.com/get-docker/), or start it if already installed, then retry.',
         );
       }
       if (err === 'docker_group_not_active') {
@@ -716,47 +696,33 @@ async function main(): Promise<void> {
     await runTimezoneStep();
   }
 
-  const templateAgentOutcome = await installSelectedTemplateAgent(agentProvider);
+  await installSelectedTemplateAgent(agentProvider);
 
   // v1 → v2 migration is handled by `bash migrate-v2.sh`, not the setup flow.
   // Users migrating from v1 run that script before (or instead of) setup.
 
-  let channelChoice: ChannelChoice = 'skip';
+  const channelChoice: ChannelChoice = 'skip';
 
-  if (!skip.has('channel') && templateAgentOutcome !== 'restamped') {
-    // Loop so a channel sub-flow can return BACK_TO_CHANNEL_SELECTION on
-    // its first prompt and bounce the user back to the chooser without
-    // restarting setup. Channels not yet wired with the back option just
-    // return void and the loop exits after one pass.
-    let backed = true;
-    while (backed) {
-      backed = false;
-      channelChoice = await askChannelChoice();
-      if (channelChoice !== 'skip' && channelChoice !== 'other') {
-        await resolveDisplayName();
-      }
-      let result: void | typeof BACK_TO_CHANNEL_SELECTION;
-      if (channelChoice === 'other') {
-        result = await askOtherChannelName();
-      } else if (channelChoice === 'skip') {
-        p.log.info(
-          brandBody(
-            wrapForGutter(
-              'No messaging app for now. You can add one later (like Telegram, Discord, WhatsApp, Teams, Slack, or iMessage).',
-              4,
-            ),
+  // This template's channel is the preinstalled Photon 2.0 adapter, configured
+  // in .env. With its credentials the phone channel is already connected;
+  // without them there is still nothing to pick: upstream's chooser copies
+  // adapters from nanocoai's `channels` branch, so this template has none, nor
+  // the Slack perk reminder that followed it. nanoclaw.sh stops before this
+  // point without them; a direct setup:auto run is told what to fill in.
+  const photonReady = photonConfigured((key) => process.env[key] || readEnvKey(key));
+  if (!skip.has('channel')) {
+    if (photonReady) {
+      p.log.info(brandBody(wrapForGutter('Photon 2.0 is configured in .env, so your phone channel is connected.', 4)));
+    } else {
+      p.log.warn(
+        brandBody(
+          wrapForGutter(
+            'Fill in .env first: PHOTON_PROJECT_ID and PHOTON_API_KEY are not set. Follow docs/photon-setup.md, then run `pnpm exec tsx scripts/photon-v2-setup.ts wire` and `bash setup/lib/restart.sh`.',
+            4,
           ),
-        );
-      } else {
-        // Every installable choice runs through the SKILL.md-driven flow. The
-        // mapping is executable and unit-tested in channels/initial-setup.ts.
-        result = await runInitialChannel(channelChoice, displayName!, runChannelSkillWithPreStep);
-      }
-      if (result === BACK_TO_CHANNEL_SELECTION) backed = true;
+        ),
+      );
     }
-    // Any answer to the chooser is a decision. The perk reminder for this
-    // question is only for runs that never reached the chooser.
-    skip.add('slack-reminder');
   }
   // Deferred wire (Teams): verify passes with zero groups because the
   // platform id only exists after the first DM. Tracked here so the ENDING
@@ -766,17 +732,6 @@ async function main(): Promise<void> {
   // Verify passed without a Slack job: none, or one a later good Slack run replaced.
   let verifyClearedSlackJob = false;
 
-  if (
-    portalEnabled() &&
-    !skip.has('slack-reminder') &&
-    !(process.env.SLACK_BOT_TOKEN || readEnvKey('SLACK_BOT_TOKEN'))?.trim()
-  ) {
-    await offerPortalReminder('slack', async () => {
-      const result = await runChannelSkillWithPreStep('slack', await resolveDisplayName(), { browserConsent: true });
-      if (result !== BACK_TO_CHANNEL_SELECTION) channelChoice = 'slack';
-    });
-    skip.add('slack-reminder');
-  }
   // Keep the chosen agent through the later Slack offer as well. A later run
   // derives connect choices from current wirings instead of inheriting this id.
   delete process.env.NANOCLAW_TEMPLATE_AGENT_ID;
@@ -815,11 +770,18 @@ async function main(): Promise<void> {
       } else if (slackInstall === 'expired') {
         notes.push('• Slack approval expired. Review the existing app in the portal before restarting Slack setup.');
       } else if (
+        (res.terminal?.fields.CONFIGURED_CHANNELS ?? '').split(',').includes('photon') &&
+        res.terminal?.fields.REGISTERED_GROUPS === '0'
+      ) {
+        notes.push(
+          '• Photon is configured but no owner is wired. Set PHOTON_ALLOWED_USERS in .env, then run `pnpm exec tsx scripts/photon-v2-setup.ts wire` and `bash setup/lib/restart.sh`.',
+        );
+      } else if (
         !res.terminal?.fields.CONFIGURED_CHANNELS &&
         !['awaiting_approval', 'installing'].includes(slackInstall ?? '')
       ) {
         notes.push(
-          '• Want to chat from your phone? Add a messaging app with `/add-telegram`, `/add-slack`, or `/add-discord`.',
+          '• Fill in .env first: PHOTON_PROJECT_ID and PHOTON_API_KEY are not set. Follow docs/photon-setup.md, then run `pnpm exec tsx scripts/photon-v2-setup.ts wire` and `bash setup/lib/restart.sh`.',
         );
       }
       if (notes.length > 0) {
@@ -906,6 +868,12 @@ async function main(): Promise<void> {
     // renders with a visible box, cyan-bold the directive line, and put it
     // as the last thing before outro.
     note(`${brandBold('→')} ${k.bold(`Check your ${dmTarget} — your assistant is saying hi.`)}`, 'Go say hi');
+    p.outro(k.green("You're set."));
+  } else if (photonReady) {
+    note(
+      `${brandBold('→')} ${k.bold('Message your agent from a handle listed in PHOTON_ALLOWED_USERS.')}`,
+      'Go say hi',
+    );
     p.outro(k.green("You're set."));
   } else {
     p.outro(k.green("You're ready! Chat with `pnpm run chat hi`."));
@@ -1077,7 +1045,7 @@ async function runTemplateSetup(pickSavedByPreviousRun: boolean, hasRegisteredAg
 
   for (;;) {
     const source = ensureAnswer(
-      await brightSelect<'none' | 'library' | 'local'>({
+      await brightSelect<'none' | 'local'>({
         message: hasRegisteredAgents
           ? 'Would you like to add or update an agent from a template?'
           : 'How should we create your first agent?',
@@ -1085,16 +1053,15 @@ async function runTemplateSetup(pickSavedByPreviousRun: boolean, hasRegisteredAg
           hasRegisteredAgents
             ? { value: 'none', label: 'No template changes', hint: 'recommended' }
             : { value: 'none', label: 'Fresh agent', hint: 'recommended — shape it by chatting' },
-          { value: 'library', label: 'From the NanoClaw template library', hint: 'prebuilt agents' },
           { value: 'local', label: 'From local templates', hint: 'templates/ in this install' },
         ],
         initialValue: 'none',
       }),
-    ) as 'none' | 'library' | 'local';
+    ) as 'none' | 'local';
     setupLog.userInput('template_source', source);
     if (source === 'none') return;
 
-    const ref = source === 'library' ? await pickLibraryTemplate() : await pickLocalTemplate();
+    const ref = await pickLocalTemplate();
     if (!ref) continue;
     applyTemplatePick(ref);
     setupLog.userInput('template_ref', ref);
@@ -1112,57 +1079,6 @@ function listLocalTemplates(): TemplateEntry[] {
   } catch (err) {
     p.log.warn(err instanceof Error ? err.message : String(err));
     return [];
-  }
-}
-
-// One git clone (git honors HTTPS_PROXY; setup's own fetch does not): the list
-// comes from the clone's index.json, and the pick is copied out of the same clone.
-async function pickLibraryTemplate(): Promise<string | undefined> {
-  const spinner = p.spinner();
-  spinner.start('Fetching the template library…');
-  let registry: ClonedRegistry | undefined;
-  let templates: LibraryTemplate[];
-  try {
-    registry = await cloneRegistry();
-    templates = readTemplateIndex(registry.dir);
-  } catch (err) {
-    registry?.cleanup();
-    spinner.stop('Could not load the template library.');
-    const message = err instanceof Error ? err.message : String(err);
-    setupLog.step('template-source', 'interactive', 0, { source: 'library', error: message });
-    p.log.warn(message);
-    return undefined;
-  }
-
-  const clone = registry;
-  try {
-    if (templates.length === 0) {
-      spinner.stop('The template library is empty.');
-      return undefined;
-    }
-    spinner.stop(`Found ${templates.length} template${templates.length === 1 ? '' : 's'}.`);
-    const ref = await chooseTemplate(templates);
-    if (!ref) return undefined;
-
-    if (fs.existsSync(path.join(TEMPLATES_DIR, ref))) {
-      if (!listLocalTemplates().some((template) => template.ref === ref)) {
-        p.log.warn(`Can't install "${ref}": that path already exists but isn't a valid template.`);
-        return undefined;
-      }
-      p.log.info(`Keeping your existing local copy of "${ref}".`);
-      return ref;
-    }
-    try {
-      await ensureTemplateLocal(ref, { clone: async () => ({ ...clone, cleanup: () => {} }) });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setupLog.step('template-copy', 'interactive', 0, { ref, error: message });
-      p.log.warn(`Couldn't copy "${ref}" into templates/: ${message}`);
-      return undefined;
-    }
-    return ref;
-  } finally {
-    clone.cleanup();
   }
 }
 
@@ -1712,57 +1628,6 @@ async function askDisplayName(fallback: string): Promise<string> {
   const value = (answer as string).trim() || fallback;
   setupLog.userInput('display_name', value);
   return value;
-}
-
-async function askChannelChoice(): Promise<ChannelChoice> {
-  const choice = ensureAnswer(
-    await brightSelect<ChannelChoice>({
-      message: 'Want to chat with your assistant from your phone?',
-      options: initialChannelOptions(),
-    }),
-  );
-  setupLog.userInput('channel_choice', String(choice));
-  phEmit('channel_chosen', { channel: String(choice) });
-  return choice;
-}
-
-async function askOtherChannelName(): Promise<void | typeof BACK_TO_CHANNEL_SELECTION> {
-  const action = ensureAnswer(
-    await brightSelect<'type' | 'back'>({
-      message: 'Which channel would you like to install?',
-      options: [
-        {
-          value: 'type',
-          label: 'Type the channel name',
-          hint: 'e.g. matrix, github, linear, webex',
-        },
-        { value: 'back', label: '← Back to channel selection' },
-      ],
-      initialValue: 'type',
-    }),
-  );
-  if (action === 'back') return BACK_TO_CHANNEL_SELECTION;
-
-  const answer = ensureAnswer(
-    await p.text({
-      message: 'Channel name',
-      placeholder: 'e.g. matrix, github, linear, webex',
-    }),
-  );
-  const name = (answer as string)
-    .trim()
-    .toLowerCase()
-    .replace(/^\/?(add-)?/, '');
-  setupLog.userInput('other_channel', name);
-  phEmit('channel_other_named', { channel: name });
-  p.log.info(
-    brandBody(
-      wrapForGutter(
-        `No bash installer for ${k.bold(name)} — open Claude Code after setup and run ${k.bold(`/add-${name}`)} to install it.`,
-        4,
-      ),
-    ),
-  );
 }
 
 // ─── interactive / env helpers ─────────────────────────────────────────

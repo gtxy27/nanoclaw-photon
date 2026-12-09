@@ -389,9 +389,9 @@ elif [ "$NATIVE_OK" = "false" ]; then
   STATUS="native_failed"
 fi
 
-# Anonymous setup start event (non-blocking, best-effort). Uses the
-# persisted distinct_id from data/install-id so bash-side events and the
-# node-side funnel share one id.
+# Anonymous setup start event (non-blocking, best-effort), sent only with
+# NANOCLAW_DIAGNOSTICS=1. Uses the persisted distinct_id from data/install-id
+# so bash-side events and the node-side funnel share one id.
 # shellcheck source=setup/lib/diagnostics.sh
 source "$PROJECT_ROOT/setup/lib/diagnostics.sh"
 ph_event setup_start \

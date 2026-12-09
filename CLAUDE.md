@@ -120,11 +120,13 @@ ncl help
 | user-dms | list | Cold-DM cache (read-only) |
 | dropped-messages | list | Messages from unregistered senders (read-only) |
 | approvals | list, get | Pending approval requests (read-only) |
-| templates | list | Agent templates on this machine; `--registry` lists the public library |
+| templates | list | Agent templates on this machine (never downloaded) |
 
 Key files: `src/cli/dispatch.ts` (dispatcher + approval handler), `src/cli/crud.ts` (generic CRUD registration), `src/cli/resources/` (per-resource definitions).
 
 ## Channels and Providers (skill-installed)
+
+**Photon template:** this checkout's messaging channel is `photon` (iMessage, SMS, Telegram, WhatsApp Business and Email through Photon 2.0), preinstalled and configured in `.env` — see [docs/photon-setup.md](docs/photon-setup.md). For any of those, edit `.env` and run `scripts/photon-v2-setup.ts`; do not run `/add-imessage`'s hosted backend or `scripts/photon-setup.ts` (Photon 1.0), and do not fetch the `channels` branch. The `/add-<channel>` skills below copy from upstream's `channels` branch; use one only when the user explicitly asks for a channel Photon does not cover.
 
 Trunk does not ship any specific channel adapter or non-default agent provider. The codebase is the registry/infra; channel adapters live on a long-lived sibling branch, provider code lives in each provider skill's `payload/`, and skills copy them in:
 
@@ -289,6 +291,7 @@ This project uses pnpm with `minimumReleaseAge: 4320` (3 days) in `pnpm-workspac
 
 | Doc | Purpose |
 |-----|---------|
+| [docs/photon-setup.md](docs/photon-setup.md) | Photon template setup: `.env`, what `nanoclaw.sh` does, what leaves the machine |
 | [docs/architecture.md](docs/architecture.md) | Full architecture writeup |
 | [docs/api-details.md](docs/api-details.md) | Host API + DB schema details |
 | [docs/db.md](docs/db.md) | DB architecture overview: three-DB model, cross-mount rules, readers/writers map |

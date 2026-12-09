@@ -26,13 +26,7 @@ NanoClaw 用一个您能轻松理解的代码库提供了同样的核心功能�
 
 ## 快速开始
 
-```bash
-git clone https://github.com/nanocoai/nanoclaw.git nanoclaw-v2
-cd nanoclaw-v2
-bash nanoclaw.sh
-```
-
-`nanoclaw.sh` 会把您从一台全新机器一直带到一个可以直接发消息的命名智能体。它会在缺失时安装 Node、pnpm 和 Docker，向 OneCLI 注册您的 Anthropic 凭据，构建智能体容器，并配对您的第一个渠道（Telegram、Discord、WhatsApp 或本地 CLI）。如果某一步失败，会自动调用 Claude Code 进行诊断并从中断处继续。
+本模板预装了 Photon 2.0 适配器（iMessage、WhatsApp Business、Telegram、SMS、Email）。请按照 **[docs/photon-setup.md](docs/photon-setup.md)**（英文）进行设置。运行 `bash nanoclaw.sh` 之前需要先配置 `.env`。
 
 ## 设计哲学
 

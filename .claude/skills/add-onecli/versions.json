@@ -1,5 +1,9 @@
 {
   "onecli-gateway": "1.45.0",
   "onecli-cli": "2.11.0",
+  "onecli-cli-sha256-darwin-amd64": "373bcd1ee018ac184ca96d5bdd066395a405fa49b2f91c41627845b3238483b4",
+  "onecli-cli-sha256-darwin-arm64": "68b85802bb1223c19db7bb8af68500310ba468b31ab3f4e48384ebbfddcfff58",
+  "onecli-cli-sha256-linux-amd64": "1455fee88d4dad038455bcbd10627153cd220c10fc10b2a4b437db3a5212dfd1",
+  "onecli-cli-sha256-linux-arm64": "2d845d9b15eca2406652ee2ec375f0203903fa1f898bec537cd97917c1a002c0",
   "onecli-sdk": "2.2.1"
 }

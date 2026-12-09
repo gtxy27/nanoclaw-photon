@@ -6,7 +6,7 @@
  * Photon dashboard + spectrum APIs, in a throwaway cwd so real .env is never
  * touched.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -21,6 +21,7 @@ import {
   findUserByPhone,
   getImessageLine,
   isE164,
+  LEGACY_PHOTON_REFUSAL,
   main,
   normalizePhone,
   optInInstructions,
@@ -31,7 +32,23 @@ import {
   userAssignedLine,
   userOptedIn,
   waitForOptedInUser,
+  refuseLegacyPhoton,
 } from './photon-setup.js';
+
+// The Photon template's channel is Photon 2.0: the legacy wizard's command line refuses.
+describe('refuseLegacyPhoton', () => {
+  it('exits non-zero and points at the Photon 2.0 setup', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(refuseLegacyPhoton()).toBe(1);
+      expect(error).toHaveBeenCalledWith(LEGACY_PHOTON_REFUSAL);
+      expect(LEGACY_PHOTON_REFUSAL).toContain('scripts/photon-v2-setup.ts');
+      expect(LEGACY_PHOTON_REFUSAL).toContain('docs/photon-setup.md');
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Pure helpers

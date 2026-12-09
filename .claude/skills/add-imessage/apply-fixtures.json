@@ -1,5 +1,7 @@
 {
-  "notes": "Conformance fixtures for scripts/skill-conformance.test.ts — shaped fake values only, never real credentials. Two scenarios cover both when:backend= legs; the echo stub answers the platform_id capture (the skill echoes the owner handle back). The hosted device-login effect:step is stubbed by the harness's execStream (no captured fields).",
+  "notes": "Conformance fixtures for scripts/skill-conformance.test.ts — shaped fake values only, never real credentials. Only the local backend is runnable in this template: the backend prompt validates ^local$, and hosted iMessage uses the preinstalled Photon 2.0 channel instead. The echo stub answers the platform_id capture (the skill echoes the owner handle back).",
+  "coverageExclude": ["backend=hosted"],
+  "coverageExcludeReason": "This template refuses the hosted (Photon 1.0) backend at the backend prompt; hosted iMessage is the preinstalled photon channel (docs/photon-setup.md).",
   "scenarios": [
     {
       "name": "local",
@@ -7,19 +9,7 @@
         "backend": "local",
         "owner_handle": "owner@example.com"
       },
-      "exec": [
-        { "match": "echo \"owner@example.com\"", "stdout": "owner@example.com" }
-      ]
-    },
-    {
-      "name": "hosted",
-      "inputs": {
-        "backend": "hosted",
-        "owner_handle": "+15551234567"
-      },
-      "exec": [
-        { "match": "echo \"+15551234567\"", "stdout": "+15551234567" }
-      ]
+      "exec": [{ "match": "echo \"owner@example.com\"", "stdout": "owner@example.com" }]
     }
   ]
 }

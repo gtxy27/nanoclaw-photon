@@ -4,7 +4,7 @@ NanoClaw talks to the OneCLI gateway (credential vault + egress proxy) through `
 
 There is deliberately **no runtime version check, and setup does not migrate the gateway for you**: the gateway is a separate out-of-band component, and the migrator is your coding agent running `/update-nanoclaw`. The update does not detect a pin move on its own. From 2026.10.0 on, release notes that move the `onecli-gateway` pin carry a `[BREAKING]` line, which stops the update until this doc has been followed; earlier pin moves were not marked, so an older gateway can lag behind its pin. The Detect step below shows whether yours does. (Setup detects a pre-`/v1` gateway and points at this doc, but never upgrades it.) Run the steps below verbatim.
 
-**Supported version: exactly the pin (today 1.45.0).** This integration attaches secrets to agents through the agent grants API, which OneCLI added in 1.44; on an older gateway those commands fail with `404`. OneCLI 2.x is a rewrite and is not supported. Never upgrade past the pin, and never rerun the upstream installer (`curl … onecli.sh/install | sh`) without `ONECLI_VERSION` set to the pin: without it, the installer installs the newest release. Rerunning `/add-onecli` does not fix a wrong version either, because setup reuses any healthy gateway without checking which version it runs.
+**Supported version: exactly the pin (today 1.45.0).** This integration attaches secrets to agents through the agent grants API, which OneCLI added in 1.44; on an older gateway those commands fail with `404`. OneCLI 2.x is a rewrite and is not supported. Never upgrade past the pin, and never run OneCLI's own installer script (`onecli.sh/install`): NanoClaw setup does not use it, and without `ONECLI_VERSION` set to the pin it installs the newest release. Rerunning `/add-onecli` does not fix a wrong version either, because setup reuses any healthy gateway without checking which version it runs.
 
 ## 1. Detect
 
@@ -23,7 +23,7 @@ curl -s -o /dev/null -w '%{http_code}' "$GW/v1/health"
 
 This doc applies only when OneCLI is registered and the provider is unset or `onecli`; otherwise (for example `iron-proxy`, or OneCLI not registered) **stop: it does not apply**, even if a leftover `ONECLI_URL` is still in `.env`. If your service sets `ONECLI_URL` in its own environment instead of `.env`, use that value for `GW`. If the running tag is `:latest`, note the image ID: it is what you roll back to. Use `ONECLI_URL` rather than `127.0.0.1`: on Linux a local gateway listens on the Docker bridge (for example `http://172.17.0.1:10254`), and for a remote gateway it is the remote host. (`NANOCLAW_ONECLI_API_HOST` is a setup-time override only, not persisted to `.env`.) If your gateway container is not named `onecli`, export `ONECLI_GATEWAY_CONTAINER=<name>` first: the commands in this doc and its checks read it. If the last command prints `404`, the server predates the `/v1` API that `@onecli-sh/sdk` 2.x requires — every SDK call will fail with 404s that look transient but are permanent.
 
-Why gateways fall behind: the OneCLI installer's docker-compose tracks the `latest` image tag, but Docker never re-pulls a tag — the server freezes at whatever `latest` meant on install day.
+Why gateways fall behind: the OneCLI installer's docker-compose tracks the `latest` image tag, but Docker never re-pulls a tag — the server freezes at whatever `latest` meant on install day. A gateway that NanoClaw setup installed is different: setup writes its own compose file (`.claude/skills/add-onecli/assets/docker-compose.yml`) with both images pinned by digest, so it stays on the release it was installed with.
 
 ## 2. Upgrade
 
@@ -73,13 +73,15 @@ Write the pin to `~/.onecli/.env`, which Docker Compose reads on every later `do
 cd ~/.onecli && (umask 077 && P=<onecli-gateway pin from .claude/skills/add-onecli/versions.json> && { printf '%s\n' "$P" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "Not saved: '$P' is not a version like 1.42.0" >&2; exit 1; }; } && touch .env && { grep -v '^[[:space:]]*ONECLI_VERSION[[:space:]]*=' .env; echo "ONECLI_VERSION=$P"; } > .env.new && cat .env.new > .env && rm .env.new)
 ```
 
-Check that the compose file actually uses that value. Installers from older lines wrote the tag as a literal (`image: ghcr.io/onecli/onecli:1.36.0`); then `docker compose` re-pulls the *old* tag, prints `Pulled` / `Running`, and the gateway never moves (found by [#3500](https://github.com/nanocoai/nanoclaw/pull/3500)). `env -u` keeps a stray `ONECLI_VERSION` in your shell from overriding the file:
+A gateway that setup installed from `.claude/skills/add-onecli/assets/docker-compose.yml` names its images as literals pinned by digest (`ghcr.io/onecli/onecli:<version>@sha256:…`), so it does not read `ONECLI_VERSION`. To move it, do not edit the tag or replace it with a variable: copy the updated `.claude/skills/add-onecli/assets/docker-compose.yml` over `~/.onecli/docker-compose.yml` (on Linux, keep the two `extra_hosts` lines under `container_name: onecli`), and the gateway stays pinned by digest.
+
+Then check that the compose file actually uses the pin. Installers from older lines wrote the tag as a literal without a digest (`image: ghcr.io/onecli/onecli:1.36.0`); then `docker compose` re-pulls the *old* tag, prints `Pulled` / `Running`, and the gateway never moves (found by [#3500](https://github.com/nanocoai/nanoclaw/pull/3500)). `env -u` keeps a stray `ONECLI_VERSION` in your shell from overriding the file:
 
 ```bash
 cd ~/.onecli && env -u ONECLI_VERSION docker compose config --images | grep onecli/onecli
 ```
 
-This must print `ghcr.io/onecli/onecli:<pin>`. Do not pull or restart until it does: an empty or missing `ONECLI_VERSION` makes the stock compose file use `latest`, which is newer than the pin. If it shows any other tag, edit the `onecli` service in `~/.onecli/docker-compose.yml` once so it reads the variable, then run the check again:
+This must print `ghcr.io/onecli/onecli:<pin>@sha256:<digest>` (a setup-installed gateway, pinned by digest) or `ghcr.io/onecli/onecli:<pin>` (an older install that reads `ONECLI_VERSION`). Do not pull or restart until it does. If it prints `@sha256:` with another version, copy the compose file again as above; never drop the digest. Only if it prints another tag **without** `@sha256:` (an empty or missing `ONECLI_VERSION` makes the stock compose file use `latest`, which is newer than the pin), edit the `onecli` service in `~/.onecli/docker-compose.yml` once so it reads the variable, then run the check again:
 
 ```yaml
     image: ghcr.io/onecli/onecli:${ONECLI_VERSION:-<onecli-gateway pin from .claude/skills/add-onecli/versions.json>}
@@ -189,8 +191,11 @@ OS=$(uname -s | tr '[:upper:]' '[:lower:]')                 # darwin | linux
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')   # amd64 | arm64
 curl -fsSL -o /tmp/onecli.tgz \
   "https://github.com/onecli/onecli-cli/releases/download/v${V}/onecli_${V}_${OS}_${ARCH}.tar.gz"
-tar -xzf /tmp/onecli.tgz -C /tmp
-install -m 0755 /tmp/onecli "$(command -v onecli || echo ~/.local/bin/onecli)"
+SUM=$(jq -r ".\"onecli-cli-sha256-${OS}-${ARCH}\"" .claude/skills/add-onecli/versions.json)   # the pinned SHA-256 of that file
+GOT=$( (sha256sum /tmp/onecli.tgz 2>/dev/null || shasum -a 256 /tmp/onecli.tgz) | cut -d' ' -f1)
+[ -n "$SUM" ] && [ "$GOT" = "$SUM" ] && tar -xzf /tmp/onecli.tgz -C /tmp \
+  && install -m 0755 /tmp/onecli "$(command -v onecli || echo ~/.local/bin/onecli)" \
+  || echo "Not installed: /tmp/onecli.tgz does not match the pinned SHA-256" >&2
 onecli version                                              # verify: must match the onecli-cli pin
 ```
 

@@ -26,13 +26,7 @@ NanoClawは同じコア機能を提供しますが、理解できる規模のコ
 
 ## クイックスタート
 
-```bash
-git clone https://github.com/nanocoai/nanoclaw.git nanoclaw-v2
-cd nanoclaw-v2
-bash nanoclaw.sh
-```
-
-`nanoclaw.sh`は、まっさらなマシンから、メッセージを送れる名前付きエージェントが動く状態までを一気通貫で案内します。NodeやpnpmやDockerが無ければインストールし、AnthropicクレデンシャルをOneCLIに登録し、エージェントコンテナをビルドし、最初のチャネル（Telegram、Discord、WhatsApp、またはローカルCLI）とペアリングします。途中でステップが失敗すれば自動的にClaude Codeが呼び出され、原因を診断して中断箇所から再開します。
+このテンプレートには Photon 2.0 アダプター（iMessage、WhatsApp Business、Telegram、SMS、Email）が組み込まれています。セットアップ手順は **[docs/photon-setup.md](docs/photon-setup.md)**（英語）に従ってください。`bash nanoclaw.sh` を実行する前に `.env` の設定が必要です。
 
 ## 設計思想
 

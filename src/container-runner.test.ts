@@ -176,6 +176,10 @@ describe('composeSessionSpec', () => {
     expect(compose().containers[0].env.NANOCLAW_MAILBOX_BACKEND).toBe('sqlite');
   });
 
+  it('turns off Claude Code non-essential traffic (metrics, error reports) in every agent container', () => {
+    expect(compose().containers[0].env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
+  });
+
   it('the gateway contribution fills the contributed lane last and wins a collision', () => {
     const spec = compose({
       contribution: { env: { HTTPS_PROXY: 'http://provider:1' } },

@@ -490,8 +490,6 @@ function checkDockerGroupStale(): boolean {
 }
 
 const DOCKER_SOCKET = '/var/run/docker.sock';
-// A fresh VM's first-boot apt run can hold the dpkg lock for a while.
-const APT_INSTALL_ACL = 'env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o DPkg::Lock::Timeout=60 acl';
 
 interface DockerAccess {
   stale: boolean;
@@ -505,11 +503,8 @@ function repairDockerGroupAccess(): DockerAccess {
   if (!checkDockerGroupStale()) return { stale: false };
   log.warn('Docker group not active in systemd session — user was likely added to docker group mid-session');
 
-  // Ubuntu's cloud images ship without acl.
-  if (!commandExists('setfacl') && commandExists('apt-get')) {
-    log.info('Installing acl for the socket workaround');
-    sudoNonInteractive(APT_INSTALL_ACL.split(' '), 180_000);
-  }
+  // Ubuntu's cloud images ship without acl. Setup installs no packages on its
+  // own: SETFACL_MISSING makes the summary print the acl install command.
   if (!commandExists('setfacl')) {
     log.warn('setfacl not installed — cannot apply automatic workaround');
     return { stale: true, setfaclMissing: true };

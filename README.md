@@ -18,19 +18,6 @@
 
 ---
 
-<div align="center">
-
-### <img src="https://img.shields.io/badge/NEW!-2EB67D?style=for-the-badge" alt="NEW!" valign="middle"> Agents in Slack: one app per agent <img src="assets/slack-icon.svg" alt="" width="22" valign="middle">
-
-With a free NanoClaw account, setup provisions each agent its own Slack app: manifest, avatar, and workspace install, no tokens to paste.
-Spawn teammates from chat: every one gets its own bot identity, container, and memory, with shared rooms and canvases.
-
-[![Quick Start](https://img.shields.io/badge/Quick%20Start%20%E2%86%92-4A154B?style=for-the-badge)](#quick-start)
-
-</div>
-
----
-
 ## Why I Built NanoClaw
 
 [OpenClaw](https://github.com/openclaw/openclaw) is an impressive project, but I wouldn't have been able to sleep if I had given complex software I didn't understand full access to my life. OpenClaw has nearly half a million lines of code, 53 config files, and 70+ dependencies. Its security is at the application level (allowlists, pairing codes) rather than true OS-level isolation. Everything runs in one Node process with shared memory.
@@ -39,107 +26,7 @@ NanoClaw provides that same core functionality, but in a codebase small enough t
 
 ## Run it yourself
 
-This template ships NanoClaw with the **Photon 2.0** multi-channel stream adapter preinstalled (`imessage`, `whatsapp_business`, `telegram`, `sms`, and `email`). NanoClaw opens one outbound Socket.IO connection to Photon (`https://api.photon.codes`) and runs each agent session in an isolated local Docker container — no public URL, tunnel, or Mac relay needed.
-
-### Prerequisites
-
-- **macOS, Linux, or Windows (WSL2)** with **Docker** running and reachable by your user
-- **Node.js 22+** and **pnpm 10+**
-
-### 1. Configure `.env`
-
-From the root of this checkout, create `.env` from `.env.example` and add the values from your project in the [Photon Beta dashboard](https://app.beta.photon.codes):
-
-```bash
-cp .env.example .env
-```
-
-| Variable | Required | Description |
-| --- | --- | --- |
-| `PHOTON_PROJECT_ID` | Yes | Your Photon 2.0 project ID (`pho_prj_...`). |
-| `PHOTON_API_KEY` | Yes | Project API key (`pho_sk_...`) with `project:read` and `project:write`. |
-| `PHOTON_ALLOWED_USERS` | Recommended | Comma-separated handles allowed to DM your agent as owner — E.164 phone numbers (`+14155550100`), email addresses (`you@example.com`), `telegram:<user_id>`, or `*` to allow public DMs without owner privileges. |
-| `PHOTON_API_ORIGIN` | No | Photon API origin (defaults to `https://api.photon.codes`). |
-| `ANTHROPIC_API_KEY` | No | Anthropic API key if not signing in with a Claude subscription during `nanoclaw.sh`. |
-
-### 2. Install, verify Photon 2.0, and start NanoClaw
-
-```bash
-pnpm install --frozen-lockfile
-pnpm run build
-
-# Verify your Photon 2.0 project credentials and inspect active lines / opt-in status
-pnpm exec tsx scripts/photon-v2-setup.ts verify
-
-# Run NanoClaw's local container & credential gateway setup (keeps your .env values)
-bash nanoclaw.sh
-```
-
-If your host gateway and agent image are already initialized (or you are restarting after updating `.env`), wire your `PHOTON_ALLOWED_USERS` handles and start the host directly:
-
-```bash
-pnpm exec tsx scripts/photon-v2-setup.ts wire
-pnpm start
-```
-
-### 3. Send your first message
-
-- **iMessage (shared line)**: Photon assigns an agent number to each paired phone or Apple ID email. Send **one iMessage** from your paired handle to that assigned number first to complete opt-in; NanoClaw marks it read, shows typing, and replies in the same thread.
-- **iMessage (dedicated line), SMS, WhatsApp Business, Telegram, Email**: Message your project's number, Telegram bot, or verified email domain from a handle listed in `PHOTON_ALLOWED_USERS`. NanoClaw checkpoints its Photon stream cursor in `data/photon-v2-state.json` and resumes automatically across restarts.
-
-> Already running an upstream NanoClaw v2 install? Run `/add-photon` inside Claude Code to install this same Photon 2.0 adapter as a self-contained NanoClaw skill.
-
-## Quick Start
-
-> [!TIP]
-> Unsure whether you're ready to install? Paste this prompt into your coding agent on the computer where you'll run NanoClaw.
->
-> ```text
-> I want to install NanoClaw, a self-hosted assistant that runs agents in containers and connects them to messaging apps. The official repository is https://github.com/nanocoai/nanoclaw. Check whether this computer is ready to run its setup script, nanoclaw.sh. Use read-only checks.
->
-> Read the requirements for my checkout, or use https://docs.nanoclaw.dev/installation if I haven't cloned it yet. Check the OS (including WSL2 on Windows), Git, Bash, Node.js, pnpm, and jq. Check whether Docker is installed and whether my user can reach its daemon.
->
-> Tell me whether I'm ready to run setup, what the installer will handle, and what I need to fix first. Give the smallest next step for each blocker. Flag anything you couldn't verify.
-> ```
-
-```bash
-git clone https://github.com/nanocoai/nanoclaw.git
-cd nanoclaw
-bash nanoclaw.sh
-```
-
-`nanoclaw.sh` walks you from a fresh machine to a named agent you can message. It:
-
-- installs or updates Node and pnpm, and installs Docker if missing
-- installs a credential gateway and offers to register your model credential with it when your runtime needs one (Claude by default, or Codex, Cursor or OpenCode if you pick one)
-- fetches a prebuilt agent image or builds one locally
-- pairs your first channel (Slack, Mattermost, Microsoft Teams, Telegram, Discord, WhatsApp, Dial, Signal, iMessage, or chat from the terminal)
-
-If a wizard step fails, setup can hand it to Claude Code (or to Codex or OpenCode, if you picked one of those) to diagnose, then retry from where it broke.
-
-<details>
-<summary><strong>Migrating from NanoClaw v1?</strong></summary>
-
-Run it from a fresh v2 checkout. Clone v2 into a separate parent folder (your v1 checkout is likely `~/nanoclaw`) and point the script at it:
-
-```bash
-mkdir -p ~/v2 && cd ~/v2
-git clone https://github.com/nanocoai/nanoclaw.git
-cd nanoclaw
-NANOCLAW_V1_PATH=~/nanoclaw bash migrate-v2.sh
-```
-
-`migrate-v2.sh` finds your v1 install (sibling directory, or `NANOCLAW_V1_PATH=/path/to/nanoclaw`), migrates state into the v2 checkout, then `exec`s into Claude Code, if it is installed, to finish the parts that need judgment (owner seeding, shared-memory migration, fork-customisation replay).
-
-Run the script directly, not from inside a coding agent session — the deterministic side needs interactive prompts and real shell I/O for Node/pnpm bootstrap, Docker, the credential gateway, and the container build.
-
-**What it does:** merges `.env`, seeds the v2 DB from `registered_groups`, copies group folders + session data + active scheduled tasks (it skips paused tasks, and tasks it cannot match to a migrated chat or whose schedule it cannot convert), installs the GitHub adapter if you select GitHub, copies channel auth state (including the Baileys keystore for WhatsApp — LID mapping is now resolved per-message by the Baileys v7 adapter, not migrated), builds or pulls the agent container.
-
-**What it doesn't:** switch services without asking. If your v1 service is running, it asks whether to *"switch to v2"* and lets you revert. Once you keep v2, or if v1 wasn't running, it stops the v1 service and keeps its unit file or plist for rollback. On Linux it is also disabled; on macOS the plist can load it again at the next login. Your v1 files are only read.
-
-See [docs/v1-to-v2-changes.md](docs/v1-to-v2-changes.md) for what's different and [docs/migration-dev.md](docs/migration-dev.md) for development notes.
-
-</details>
+This template ships NanoClaw with the **Photon 2.0** adapter preinstalled (iMessage, WhatsApp Business, Telegram, SMS and Email). To set it up, follow **[docs/photon-setup.md](docs/photon-setup.md)**: it covers `.env`, what `bash nanoclaw.sh` does on your machine, what leaves your machine, and migrating from v1. The rest of this README describes upstream NanoClaw.
 
 ## Philosophy
 
@@ -166,13 +53,13 @@ See [docs/v1-to-v2-changes.md](docs/v1-to-v2-changes.md) for what's different an
 - **Web access** — search and fetch content from the web
 - **Container isolation** — agents are sandboxed in Docker containers (macOS/Linux/WSL2)
 - **Credential security** — agents never hold the raw API keys kept in the gateway. Outbound requests that use the configured proxy route through a credential gateway that injects credentials at request time and can enforce per-agent policies; rate limits and other policy features depend on the gateway. Which gateway is yours to pick: setup installs [OneCLI's Agent Vault](https://github.com/onecli/onecli) by default, or Iron Proxy from its Advanced screen, behind a provider seam.
-- **Agent templates**: stamp a ready-to-run agent (instructions + MCP tools + skills, no secrets) from a reusable bundle via `ncl groups create --template <ref>`. Templates load from the local `templates/` folder; populate it by hand, or let setup or an agent creating another agent fetch one from the [public library](https://github.com/nanocoai/nanoclaw-templates). See [docs/templates.md](docs/templates.md).
+- **Agent templates**: stamp a ready-to-run agent (instructions + MCP tools + skills, no secrets) from a reusable bundle via `ncl groups create --template <ref>`. Templates load only from the local `templates/` folder, which you populate by hand (for example from the [public library](https://github.com/nanocoai/nanoclaw-templates)); this install never downloads one. See [docs/templates.md](docs/templates.md).
 
 ## Accounts and what leaves your machine
 
-NanoClaw works without a user account. Without one, and unless you open the portal (below), the only thing it reports is setup and uninstall diagnostics: which steps ran, how long they took, whether they passed, the error message when one fails (it can include a name you typed, such as the agent's), the choices you make (runtime, channel, image source) and your setup environment (OS, WSL, Node version, whether setup runs as root, and RAM when it is low), sent to PostHog under a random per-install id. `NANOCLAW_NO_DIAGNOSTICS=1` turns those off. With or without an account, NanoClaw never sends your messages, files or API keys to us; the only part of an agent's instructions we can see is the Slack avatar excerpt listed below. Your messages do go to your model provider and to the chat apps you connect.
+NanoClaw works without a user account. Without one, and unless you open the portal (below), it reports nothing by default. Setup and uninstall diagnostics are opt-in: run setup as `NANOCLAW_DIAGNOSTICS=1 bash nanoclaw.sh` and it sends which steps ran, how long they took, whether they passed, the error message when one fails (it can include a name you typed, such as the agent's), the choices you make (runtime, channel, image source) and your setup environment (OS, WSL, Node version, whether setup runs as root, and RAM when it is low) to PostHog under a random per-install id. With or without an account, NanoClaw never sends your messages, files or API keys to us; the only part of an agent's instructions we can see is the Slack avatar excerpt listed below. Your messages do go to your model provider and to the chat apps you connect.
 
-The account is free, and setup's default path uses it: setup asks *Enable Echo’s hardened agent image? Open the perks dashboard in your browser?* with yes as the default, and yes opens the perks dashboard, where you sign in and can enable a [prebuilt agent image](docs/hardened-image.md) (Claude runtime only). Answer no to skip the account and build the image locally; the build contacts no NanoClaw service, though it downloads the base image and packages. If you decline the sign-in, setup also builds locally. The same account unlocks the [perks](#perks) below.
+The account is free, and in this template setup's default path does not use it. No prebuilt agent image is pinned, so setup builds the image locally from `container/Dockerfile` and does not ask you to sign in; the build contacts no NanoClaw service, though it downloads the base image and packages. The account matters only if you turn on one of the [perks](#perks) below yourself, with `pnpm exec tsx setup/portal.ts --stage slack|echo`.
 
 What we see once you use the portal or the account:
 
@@ -194,7 +81,7 @@ a dashboard where you switch on what the account offers. Today that is Echo's ha
 image and a managed Slack app for your agent, created and installed for you with no tokens to
 paste. Everything else in NanoClaw works without it.
 
-Setup asks a yes/no question before each perk and opens the portal only if you say yes. You sign in in the browser, approve the terminal you are running setup from, and enable the perk; the wizard notices and continues on its own. Enabling Echo is where you agree to Echo's terms, including whether you want product and security email. Answer no, or decline the sign-in, and setup carries on without the perk; you can enable it later (see below).
+The portal step asks a yes/no question before each perk and opens the portal only if you say yes. You sign in in the browser, approve the terminal you are running setup from, and enable the perk; the wizard notices and continues on its own. Enabling Echo is where you agree to Echo's terms, including whether you want product and security email. Answer no, or decline the sign-in, and setup carries on without the perk; you can enable it later (see below).
 
 What stays on your machine: the sign-in record and install token in `~/.config/nanoclaw/account.json`,
 one device key per machine in `~/.config/nanoclaw/device-key.json`, and this checkout's journal in
@@ -254,10 +141,10 @@ Propose a channel or provider skill with the [capability request form](https://g
 - macOS or Linux (Windows via WSL2)
 - About 4 GB of RAM (setup warns below that)
 - git (setup does not install it)
-- Node.js 22.23.4+, 24.22.1+ or 26.12.1+ and pnpm 10+ (the installer will install or update both if needed)
+- Node.js 22.23.4+, 24.22.1+ or 26.12.1+ and pnpm 10+ (setup installs pnpm if needed; Node is installed for you only through Homebrew on macOS)
 - jq (the installer adds it if missing; channel skills use it)
 - [Docker Desktop](https://docker.com/products/docker-desktop) (macOS/Windows) or Docker Engine (Linux)
-- A coding agent that reads the repo's skills, for `/customize`, `/debug` and `/add-<channel>` skills you run yourself (setup's own channel step does not need one). The skills are written for [Claude Code](https://claude.ai/download) (`.claude/skills/`); Codex reads the same folder through `.agents/skills/`. Setup's error recovery uses Claude Code if your runtime is Claude (setup can offer to install it).
+- A coding agent that reads the repo's skills, for `/customize`, `/debug` and `/add-<channel>` skills you run yourself (setup's own channel step does not need one). The skills are written for [Claude Code](https://claude.ai/download) (`.claude/skills/`); Codex reads the same folder through `.agents/skills/`. Setup's error recovery uses Claude Code if your runtime is Claude and it is already installed (setup does not install it).
 
 ## Architecture
 
@@ -349,5 +236,3 @@ See [CHANGELOG.md](CHANGELOG.md) for breaking changes, or the [full release hist
 ## License
 
 MIT
-
-<img referrerpolicy="no-referrer-when-downgrade" src="https://static.scarf.sh/a.png?x-pxid=47894bd5-353b-42fe-bb97-74144e6df0bf" />

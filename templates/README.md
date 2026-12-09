@@ -14,10 +14,9 @@ rejected. Override the location with `NANOCLAW_TEMPLATES_DIR=/another/local/path
 
 Templates from the public library
 ([`nanocoai/nanoclaw-templates`](https://github.com/nanocoai/nanoclaw-templates))
-land here when you pick one in setup or an agent creates one with
-`create_agent`; you can also copy one in yourself. Stamping only ever reads
-from this folder. Everything here except this README is gitignored, so a
-fetched template never blocks an update.
+are never downloaded by this install: copy one in yourself. Setup and
+`create_agent` only ever read from this folder. Everything here except this
+README is gitignored, so a copied template never blocks an update.
 
 ## Anatomy of a template
 

@@ -8,7 +8,6 @@ export type ChannelChoice =
   | 'teams'
   | 'slack'
   | 'mattermost'
-  | 'imessage'
   | 'dial'
   | 'other'
   | 'skip';
@@ -21,6 +20,16 @@ type ChannelRunner = (
   options: ChannelRunOptions,
 ) => Promise<void | typeof BACK_TO_CHANNEL_SELECTION>;
 
+/**
+ * Whether this template's preinstalled Photon 2.0 channel has its credentials.
+ * A Photon 1.0 project (PHOTON_PROJECT_SECRET) does not count.
+ */
+export function photonConfigured(get: (key: string) => string | null | undefined): boolean {
+  return !!(get('PHOTON_PROJECT_ID')?.trim() && get('PHOTON_API_KEY')?.trim());
+}
+
+// No iMessage entry: /add-imessage's hosted backend is Photon 1.0. Hosted
+// iMessage here is the preinstalled Photon 2.0 channel, configured in .env.
 export function initialChannelOptions(): { value: ChannelChoice; label: string; hint?: string }[] {
   return [
     { value: 'slack', label: 'Yes, connect Slack', hint: 'NEW!! one-click install' },
@@ -39,11 +48,6 @@ export function initialChannelOptions(): { value: ChannelChoice; label: string; 
       hint: 'a dedicated phone number for your agent — place calls, SMS — worldwide',
     },
     { value: 'signal', label: 'Yes, connect Signal', hint: 'needs signal-cli installed' },
-    {
-      value: 'imessage',
-      label: 'Yes, connect iMessage',
-      hint: 'local Mac or hosted iMessage (via photon.codes)',
-    },
     { value: 'other', label: 'Other…', hint: 'install via /add-<name> after setup' },
     { value: 'skip', label: 'Skip for now', hint: "I'll just use the terminal" },
   ];
@@ -71,8 +75,6 @@ export function channelDmLabel(choice: ChannelChoice): string | null {
       return 'Signal';
     case 'teams':
       return 'Teams';
-    case 'imessage':
-      return 'iMessage';
     case 'slack':
       return 'Slack DMs';
     case 'mattermost':

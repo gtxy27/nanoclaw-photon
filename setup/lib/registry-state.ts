@@ -23,7 +23,6 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
 
 import { readEnvFile } from '../../src/env.js';
 import { getDefaultContainerImage } from '../../src/install-slug.js';
@@ -128,33 +127,13 @@ export function restoreImageSetting(saved: string | undefined): void {
   else upsertEnvVar(HARDENED_IMAGE_ENV_KEY, saved);
 }
 
-const RELEASE_IMAGE_SCRIPT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-  '..',
-  'container',
-  'release-image.sh',
-);
-
-/**
- * The image published for this checkout's release, from the same script
- * `container/pull.sh` runs. Reads the last fetched list and never fetches, so
- * --status stays offline.
- *
- * `script` is for tests, which run it inside a scratch repository.
- */
-export function readReleaseImage(script: string = RELEASE_IMAGE_SCRIPT): string | undefined {
-  const res = spawnSync('bash', [script], { encoding: 'utf-8' });
-  if (res.status !== 0) return undefined;
-  return res.stdout.trim().split(/\s+/)[1] || undefined;
-}
-
 /**
  * The image reference this install pulls, or undefined when unpinned.
  *
- * Precedence mirrors `container/pull.sh` — env, then `.env`, then the image
- * published for this release, then the `versions.json` pin — so verify reports
- * what actually got pulled.
+ * Precedence mirrors `container/pull.sh` — env, then `.env`, then the
+ * `versions.json` pin — so verify reports what actually got pulled. This
+ * template never consults upstream's release-to-image list: that maps to
+ * NanoClaw's private registry and its portal sign-in.
  *
  * Soft where the read throws: "no pin" is the normal permanent state of
  * every local-build install. On the hardened path treat `undefined` as "not
@@ -164,8 +143,6 @@ export function readAgentImagePin(): string | undefined {
   const env = readEnvFile([AGENT_IMAGE_REF_ENV_KEY]);
   const override = process.env[AGENT_IMAGE_REF_ENV_KEY]?.trim() || env[AGENT_IMAGE_REF_ENV_KEY];
   if (override) return override;
-  const published = readReleaseImage();
-  if (published) return published;
   try {
     const pin = readVersionPinValue(AGENT_IMAGE_PIN);
     // Only the object shape needs to know the platform, and asking costs a

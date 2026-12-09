@@ -8,8 +8,7 @@ const sys = vi.hoisted(() => ({
   root: '',
   calls: [] as string[],
   stale: true,
-  setfacl: false,
-  apt: true,
+  setfacl: true,
   sudoCached: true,
   aclApplied: false,
   /** Whether data/circuit-breaker.json existed at each stop and restart. */
@@ -41,10 +40,6 @@ vi.mock('child_process', async (importOriginal) => ({
     sys.calls.push([file, ...args].join(' '));
     if (file !== 'sudo') throw new Error(`Unexpected exec: ${file}`);
     if (args[0] !== '-n' || !sys.sudoCached) throw new Error('sudo: a password is required');
-    if (args.includes('apt-get')) {
-      sys.setfacl = true;
-      return '';
-    }
     if (args[1] === 'setfacl') {
       sys.aclApplied = true;
       return '';
@@ -57,7 +52,7 @@ vi.mock('./platform.js', () => ({
   getNodePath: () => '/usr/bin/node',
   getServiceManager: () => 'systemd',
   isRoot: () => false,
-  commandExists: (name: string) => (name === 'setfacl' ? sys.setfacl : name === 'apt-get' ? sys.apt : false),
+  commandExists: (name: string) => (name === 'setfacl' ? sys.setfacl : false),
 }));
 vi.mock('../src/log.js', () => ({ log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/upgrade-state.js', () => ({ writeUpgradeState: () => ({ version: 'fixture' }) }));
@@ -72,15 +67,13 @@ import { run } from './service.js';
 const fields = () => vi.mocked(emitStatus).mock.calls.at(-1)?.[1];
 const sudoCalls = () => sys.calls.filter((c) => c.startsWith('sudo '));
 const aclCommand = () => `sudo -n setfacl -m u:${os.userInfo().username}:rw /var/run/docker.sock`;
-const aptCommand = 'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o DPkg::Lock::Timeout=60 acl';
 
 beforeEach(() => {
   sys.root = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-docker-group-'));
   Object.assign(sys, {
     calls: [],
     stale: true,
-    setfacl: false,
-    apt: true,
+    setfacl: true,
     sudoCached: true,
     aclApplied: false,
     breakerAt: [],
@@ -100,14 +93,23 @@ afterEach(() => {
 });
 
 describe('user service and a docker group added mid-session', () => {
-  it('installs acl and applies the socket ACL before starting the service', async () => {
+  it('applies the socket ACL before starting the service', async () => {
     await run([]);
-    expect(sudoCalls()).toEqual([aptCommand, aclCommand()]);
+    expect(sudoCalls()).toEqual([aclCommand()]);
     const restart = sys.calls.indexOf(`systemctl --user restart ${getSystemdUnit(sys.root)}`);
     expect(sys.calls.indexOf(aclCommand())).toBeLessThan(restart);
     expect(fields()).toMatchObject({ SERVICE_TYPE: 'systemd-user', STATUS: 'success' });
     expect(fields()).not.toHaveProperty('DOCKER_GROUP_STALE');
     expect(fields()).not.toHaveProperty('SETFACL_MISSING');
+  });
+
+  // Setup installs no packages unasked: the summary prints `sudo apt-get install -y acl` instead.
+  it('installs no acl when setfacl is missing, and flags it for the printed fix', async () => {
+    sys.setfacl = false;
+    await run([]);
+    expect(sudoCalls()).toEqual([]);
+    expect(sys.calls.some((c) => c.includes('apt-get'))).toBe(false);
+    expect(fields()).toMatchObject({ DOCKER_GROUP_STALE: true, SETFACL_MISSING: true, STATUS: 'success' });
   });
 
   it('stops the service and clears its crash counter after the repair, so the start is not held back', async () => {
@@ -138,11 +140,10 @@ describe('user service and a docker group added mid-session', () => {
   });
 
   it.each([
-    { why: 'without a cached sudo ticket', setfacl: false, apt: true, sudo: [aptCommand], missing: true },
-    { why: 'when setfacl itself fails', setfacl: true, apt: true, sudo: [aclCommand()], missing: false },
-    { why: 'without apt-get to install acl', setfacl: false, apt: false, sudo: [], missing: true },
-  ])('keeps the flag and still restarts the service $why', async ({ setfacl, apt, sudo, missing }) => {
-    Object.assign(sys, { setfacl, apt, sudoCached: false });
+    { why: 'when setfacl fails', setfacl: true, sudo: [aclCommand()], missing: false },
+    { why: 'when setfacl is missing', setfacl: false, sudo: [], missing: true },
+  ])('keeps the flag and still restarts the service $why', async ({ setfacl, sudo, missing }) => {
+    Object.assign(sys, { setfacl, sudoCached: false });
     await run([]);
     expect(sudoCalls()).toEqual(sudo);
     expect(fields()).toMatchObject({ DOCKER_GROUP_STALE: true, STATUS: 'success' });

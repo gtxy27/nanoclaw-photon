@@ -1427,10 +1427,7 @@ describe('runCodexLoginAuth', () => {
 // write access to the npm prefix.
 describe('runCodexLoginAuth without a host Codex CLI', () => {
   const DLX = ['--config.ignore-scripts=true', '--package=@openai/codex@0.169.0', 'dlx', 'codex'];
-  const PINNED_INSTALL = [
-    'curl -fsSL https://chatgpt.com/codex/install.sh | sh -s -- --release 0.169.0',
-    'npm install -g @openai/codex@0.169.0',
-  ];
+  const PINNED_INSTALL = ['npm install -g @openai/codex@0.169.0'];
   const enoent = (cmd: string): NodeJS.ErrnoException =>
     Object.assign(new Error(`spawnSync ${cmd} ENOENT`), { code: 'ENOENT' });
 
@@ -1554,14 +1551,14 @@ describe('runCodexLoginAuth without a host Codex CLI', () => {
       // OpenAI's installer puts ~/.local/bin on PATH through the shell
       // profile, which the shell setup runs in hasn't read.
       message: expect.stringMatching(/re-run setup in a new terminal.*API key/),
-      // No pin to name, so the install commands take the latest release.
-      install: ['curl -fsSL https://chatgpt.com/codex/install.sh | sh', 'npm install -g @openai/codex'],
+      // No pin to name, so no install command: never an unpinned one or an installer script.
+      install: [],
     });
     expect(mockSpawnSync.mock.calls.map((call: unknown[]) => call[0])).toEqual(['codex']);
     expect(probeHomes()).toEqual([scratch]);
   });
 
-  it('with no pin, prints both install commands and stops before any login', async () => {
+  it('with no pin, prints no install command and stops before any login', async () => {
     const exit = stopOnExit();
     const log = vi.spyOn(console, 'log');
 
@@ -1571,7 +1568,8 @@ describe('runCodexLoginAuth without a host Codex CLI', () => {
 
     expect(exit).toHaveBeenCalledWith(1);
     expect(mockSpawn).not.toHaveBeenCalled();
-    expect(printedBy(log)).toContain('curl -fsSL https://chatgpt.com/codex/install.sh | sh');
+    expect(printedBy(log)).not.toContain('install.sh');
+    expect(printedBy(log)).not.toContain('npm install');
     expect(setupLog.step).toHaveBeenCalledWith('auth', 'failed', 0, {
       PROVIDER: 'codex',
       METHOD: 'device',

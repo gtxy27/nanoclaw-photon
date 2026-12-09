@@ -6,8 +6,8 @@ sign in, and switch on what the account offers. Today that is **Echo's hardened 
 you; no tokens to paste). No other perk is offered or started by the CLI. Everything else in
 NanoClaw works without an account; see [Accounts and what leaves your machine](../README.md#accounts-and-what-leaves-your-machine).
 
-Nothing here needs a special clone. Follow the [Quick Start](../README.md#quick-start) on `main`
-and the wizard opens the portal at the Echo and Slack steps. `NANOCLAW_PORTAL_ORIGIN` points a
+Nothing here needs a special clone. Follow the [setup guide](photon-setup.md); the wizard opens
+the portal only at the Echo and Slack steps (`pnpm exec tsx setup/portal.ts --stage echo|slack`). `NANOCLAW_PORTAL_ORIGIN` points a
 checkout at a different portal; leave it unset.
 
 ## How setup uses it

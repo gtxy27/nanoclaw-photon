@@ -27,11 +27,15 @@ import {
   getMessagingGroupAgentByPair,
   getMessagingGroupAgents,
   getMessagingGroupByPlatform,
+  getMessagingGroupWithAgentCount,
 } from '../db/messaging-groups.js';
 import { readEnvFile } from '../env.js';
 import { stageGroupPersona } from '../group-persona.js';
 import { log } from '../log.js';
+import { canAccessAgentGroup } from '../modules/permissions/access.js';
+import { registerChannelCardInterceptor } from '../modules/permissions/channel-approval.js';
 import { addMember } from '../modules/permissions/db/agent-group-members.js';
+import { getUserDm, upsertUserDm } from '../modules/permissions/db/user-dms.js';
 import { getUserRoles, grantRole } from '../modules/permissions/db/user-roles.js';
 import { upsertUser } from '../modules/permissions/db/users.js';
 import { namespacedPlatformId } from '../platform-id.js';
@@ -69,11 +73,14 @@ const STALE_CONVERSATION_CODES: ReadonlySet<string> = new Set([
 const NON_FATAL_SIGNAL_CODES: ReadonlySet<string> = new Set(['OPERATION_UNAVAILABLE', 'UNSUPPORTED_CONTENT']);
 
 const DEFAULT_MAX_INLINE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_INBOUND_ATTACHMENTS_PER_MESSAGE = 8;
 const SUBSCRIBE_TIMEOUT_MS = 10_000;
 const MAX_QUEUED_DELIVERIES = 128;
 const HANDLED_MESSAGE_IDS_MAX = 512;
 const CONVERSATIONS_MAX = 2048;
 const PENDING_QUESTIONS_MAX = 64;
+const UNAUTHORIZED_ROUTES_MAX = 64;
+const SUBSCRIBE_REFUSED_RETRY_MS = 15_000;
 const OUTBOUND_TEXT_CHUNK = 4000;
 const MEDIA_READ_ATTEMPTS = 3;
 const MEDIA_READ_RETRY_BASE_MS = 300;
@@ -332,7 +339,12 @@ export interface PhotonConversationRecord {
   lastMessageId?: string;
 }
 
+// Version 2 keys DM conversations by photon:<platform>:<handle>. Version 1 (no
+// version field) shared one entry per bare handle across sub-platforms.
+const STATE_VERSION = 2;
+
 interface PersistedState {
+  version: number;
   projectId: string;
   cursor: number;
   handledMessageIds: string[];
@@ -414,7 +426,9 @@ export class PhotonStateStore {
           }
         }
       }
-      if (raw.conversations && typeof raw.conversations === 'object') {
+      // A version 1 file keeps its cursor and handled ids; its conversation
+      // cache is dropped and rebuilt from the next inbound message.
+      if (raw.version === STATE_VERSION && raw.conversations && typeof raw.conversations === 'object') {
         for (const [k, v] of Object.entries(raw.conversations)) {
           if (
             v &&
@@ -437,6 +451,7 @@ export class PhotonStateStore {
     try {
       fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
       const payload: PersistedState = {
+        version: STATE_VERSION,
         projectId: this.projectId,
         cursor: this.cursorValue,
         handledMessageIds: this.handledIds,
@@ -467,7 +482,6 @@ export function normalizePhotonHandle(raw: string, platform?: PhotonPlatform): s
   if (/^photon:/i.test(value)) value = value.slice('photon:'.length).trim();
   if (/^user:/i.test(value)) value = value.slice('user:'.length).trim();
   if (!value) return '';
-  if (value === '*') return '*';
   if (value.startsWith('group:')) return value;
 
   // Explicit sub-platform prefix, e.g. telegram:123456789 or sms:+14155550100
@@ -508,12 +522,18 @@ export function normalizePhotonHandle(raw: string, platform?: PhotonPlatform): s
   return value;
 }
 
+export const PHOTON_WILDCARD_REJECTED =
+  'PHOTON_ALLOWED_USERS no longer accepts "*": public DMs are not supported. ' +
+  'List the owner handles explicitly (+14155550100, you@example.com, telegram:<user_id>).';
+
+/** Parse PHOTON_ALLOWED_USERS into normalized, de-duplicated handles. Throws on a `*` entry. */
 export function parseAllowedUsers(raw: string | undefined): string[] {
   if (!raw) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const part of raw.split(',')) {
     const normalized = normalizePhotonHandle(part);
+    if (normalized === '*') throw new Error(PHOTON_WILDCARD_REJECTED);
     if (normalized && !seen.has(normalized)) {
       seen.add(normalized);
       out.push(normalized);
@@ -562,6 +582,29 @@ export function parsePhotonTarget(platformId: string): ParsedPhotonTarget {
   }
   const normalized = normalizePhotonHandle(raw);
   return { handle: normalized };
+}
+
+/**
+ * NanoClaw platformId of a direct conversation: photon:<platform>:<handle>.
+ * The sub-platform is part of the id, so the same phone number or address on
+ * two Photon channels is two conversations and each is answered on its own
+ * channel.
+ */
+export function photonDmPlatformId(platform: PhotonPlatform, handle: string): string {
+  return `photon:${platform}:${platform === 'telegram' ? handle.replace(/^telegram:/, '') : handle}`;
+}
+
+/** Photon channels a normalized handle can be reached on. */
+function dmPlatformsForHandle(handle: string): PhotonPlatform[] {
+  if (handle.startsWith('telegram:')) return ['telegram'];
+  if (EMAIL_RE.test(handle)) return ['email', 'imessage'];
+  return ['imessage', 'sms', 'whatsapp_business'];
+}
+
+/** Key of the cached conversation for an outbound target, whatever spelling the caller used. */
+function conversationKey(platformId: string): string {
+  const target = parsePhotonTarget(platformId);
+  return target.platform ? photonDmPlatformId(target.platform, target.handle) : target.handle;
 }
 
 export interface PhotonInboundAttachmentRef {
@@ -673,8 +716,9 @@ export function resolvePhotonInboundIdentity(
   if (!senderHandle) return null;
 
   const isGroup = space.kind === 'group';
-  const rawPlatformId = isGroup ? `group:${spaceId}` : senderHandle;
-  const platformId = namespacedPlatformId('photon', rawPlatformId);
+  const platformId = isGroup
+    ? namespacedPlatformId('photon', `group:${spaceId}`)
+    : photonDmPlatformId(platform, senderHandle);
   return { platformId, senderHandle, isGroup };
 }
 
@@ -725,9 +769,9 @@ export function parsePhotonInboundEvent(
 
   // Prepend email subject when present so the agent sees the thread topic.
   if (platform === 'email') {
-    const metadata = asRecord(content.metadata);
-    const emailMeta = asRecord(metadata?.email);
-    const subject = asNonEmptyString(emailMeta?.subject);
+    const subject =
+      asNonEmptyString(asRecord(asRecord(content.metadata)?.email)?.subject) ??
+      asNonEmptyString(asRecord(asRecord(message.metadata)?.email)?.subject);
     if (subject) {
       texts.unshift(`Subject: ${subject}`);
     }
@@ -847,6 +891,8 @@ function describePhotonError(err: unknown): string {
 
 export interface WirePhotonAllowedUsersOptions {
   allowedUsers: string[];
+  /** Enabled Photon platforms (PHOTON_PLATFORMS); defaults to all supported. */
+  platforms?: ReadonlySet<PhotonPlatform>;
   agentGroupFolder?: string;
   agentName?: string;
 }
@@ -861,15 +907,17 @@ function generateRowId(prefix: string): string {
 }
 
 /**
- * Idempotently ensure every concrete handle in PHOTON_ALLOWED_USERS has a
- * NanoClaw user row, owner role, and DM messaging_group wired to the primary
- * agent group. Wildcard '*' entries are skipped (cannot pre-address a DM).
+ * Idempotently ensure every handle in PHOTON_ALLOWED_USERS has a NanoClaw user
+ * row, owner role, and one DM messaging_group per enabled Photon platform the
+ * handle can arrive on, each wired to the primary agent group.
  */
 export async function wirePhotonAllowedUsers(
   opts: WirePhotonAllowedUsersOptions,
 ): Promise<WirePhotonAllowedUsersResult | null> {
-  const handles = opts.allowedUsers.filter((h) => h && h !== '*');
+  if (opts.allowedUsers.includes('*')) throw new Error(PHOTON_WILDCARD_REJECTED);
+  const handles = opts.allowedUsers.filter(Boolean);
   if (handles.length === 0) return null;
+  const platforms: ReadonlySet<string> = opts.platforms ?? SUPPORTED_PLATFORM_SET;
 
   const now = new Date().toISOString();
   const folder = opts.agentGroupFolder?.trim() || 'main';
@@ -930,111 +978,84 @@ export async function wirePhotonAllowedUsers(
       added_at: now,
     });
 
-    const platformId = namespacedPlatformId('photon', handle);
-    let mg: MessagingGroup | undefined = await getMessagingGroupByPlatform('photon', platformId);
-    if (!mg) {
-      const mgId = generateRowId('mg');
-      const unknownSenderPolicy = hasDeclaredChannelDefaults('photon', 'photon')
-        ? resolveUnknownSenderPolicy('photon', false, 'photon')
-        : 'strict';
-      await createMessagingGroup({
-        id: mgId,
-        channel_type: 'photon',
-        platform_id: platformId,
-        name: `Photon DM (${handle})`,
-        is_group: 0,
-        unknown_sender_policy: unknownSenderPolicy,
-        denied_at: null,
-        created_at: now,
-      });
-      mg = (await getMessagingGroupByPlatform('photon', platformId))!;
+    const handleMgIds: string[] = [];
+    for (const platform of dmPlatformsForHandle(handle)) {
+      if (!platforms.has(platform)) continue;
+      const platformId = photonDmPlatformId(platform, handle);
+      let mg: MessagingGroup | undefined = await getMessagingGroupByPlatform('photon', platformId);
+      if (!mg) {
+        const mgId = generateRowId('mg');
+        const unknownSenderPolicy = hasDeclaredChannelDefaults('photon', 'photon')
+          ? resolveUnknownSenderPolicy('photon', false, 'photon')
+          : 'strict';
+        await createMessagingGroup({
+          id: mgId,
+          channel_type: 'photon',
+          platform_id: platformId,
+          name: `Photon ${platform} DM (${handle})`,
+          is_group: 0,
+          unknown_sender_policy: unknownSenderPolicy,
+          denied_at: null,
+          created_at: now,
+        });
+        mg = (await getMessagingGroupByPlatform('photon', platformId))!;
+      }
+
+      const existingWiring = await getMessagingGroupAgentByPair(mg.id, ag.id);
+      if (!existingWiring) {
+        const resolved = hasDeclaredChannelDefaults('photon', 'photon')
+          ? resolveWiringDefaults('photon', false, ag.name, 'photon')
+          : undefined;
+        await createMessagingGroupAgent({
+          id: generateRowId('mga'),
+          messaging_group_id: mg.id,
+          agent_group_id: ag.id,
+          engage_mode: resolved?.engage_mode ?? 'pattern',
+          engage_pattern: resolved?.engage_pattern ?? '.',
+          sender_scope: 'all',
+          ignored_message_policy: 'drop',
+          session_mode: resolved?.session_mode ?? 'shared',
+          ...(resolved?.threads !== undefined && resolved?.threads !== null ? { threads: resolved.threads } : {}),
+          priority: 0,
+          created_at: now,
+        });
+      }
+      wiredPlatformIds.push(platformId);
+      handleMgIds.push(mg.id);
     }
 
-    const existingWiring = await getMessagingGroupAgentByPair(mg.id, ag.id);
-    if (!existingWiring) {
-      const resolved = hasDeclaredChannelDefaults('photon', 'photon')
-        ? resolveWiringDefaults('photon', false, ag.name, 'photon')
-        : undefined;
-      await createMessagingGroupAgent({
-        id: generateRowId('mga'),
-        messaging_group_id: mg.id,
-        agent_group_id: ag.id,
-        engage_mode: resolved?.engage_mode ?? 'pattern',
-        engage_pattern: resolved?.engage_pattern ?? '.',
-        sender_scope: 'all',
-        ignored_message_policy: 'drop',
-        session_mode: resolved?.session_mode ?? 'shared',
-        ...(resolved?.threads !== undefined && resolved?.threads !== null ? { threads: resolved.threads } : {}),
-        priority: 0,
-        created_at: now,
+    // Host approval cards reach the owner through user_dms. A row left over
+    // from before sub-platform ids (bare-handle platform_id) or pointing at a
+    // channel no longer enabled is repointed at this handle's first DM.
+    const userDm = await getUserDm(userId, 'photon');
+    if (userDm && handleMgIds.length > 0 && !handleMgIds.includes(userDm.messaging_group_id)) {
+      await upsertUserDm({
+        user_id: userId,
+        channel_type: 'photon',
+        messaging_group_id: handleMgIds[0]!,
+        resolved_at: now,
       });
     }
-    wiredPlatformIds.push(platformId);
   }
 
   return { agentGroupId: ag.id, wiredPlatformIds };
 }
 
 /**
- * When PHOTON_ALLOWED_USERS includes '*', ensure a public DM wiring exists for
- * an inbound direct message without granting owner/admin privileges to the sender.
+ * Whether the router would hand this inbound message to an agent: the
+ * conversation is wired and the sender passes the messaging group's
+ * unknown-sender policy. The router stays the authority on access; the adapter
+ * asks first so a sender who is about to be dropped costs it nothing.
  */
-export async function ensureWildcardPhotonDmWiring(platformId: string): Promise<void> {
-  const existingMg = await getMessagingGroupByPlatform('photon', platformId);
-  if (existingMg) {
-    const existingAgents = await getMessagingGroupAgents(existingMg.id);
-    if (existingAgents.length > 0) return;
+async function isInboundAuthorized(platformId: string, senderHandle: string): Promise<boolean> {
+  const found = await getMessagingGroupWithAgentCount('photon', platformId);
+  if (!found || found.agentCount === 0) return false;
+  if (found.mg.unknown_sender_policy === 'public') return true;
+  const userId = `photon:${senderHandle}`;
+  for (const wiring of await getMessagingGroupAgents(found.mg.id)) {
+    if ((await canAccessAgentGroup(userId, wiring.agent_group_id)).allowed) return true;
   }
-
-  const now = new Date().toISOString();
-  let ag: AgentGroup | undefined = await getAgentGroupByFolder('main');
-  if (!ag) {
-    const allGroups = await getAllAgentGroups();
-    ag = allGroups[0];
-  }
-  if (!ag) {
-    const agId = generateRowId('ag');
-    await createAgentGroup({
-      id: agId,
-      name: 'NanoClaw',
-      folder: 'main',
-      agent_provider: null,
-      created_at: now,
-    });
-    ag = (await getAgentGroupByFolder('main'))!;
-    await ensureContainerConfig(ag.id);
-  }
-
-  let mg = existingMg;
-  if (!mg) {
-    await createMessagingGroup({
-      id: generateRowId('mg'),
-      channel_type: 'photon',
-      platform_id: platformId,
-      name: `Photon Public DM (${platformId})`,
-      is_group: 0,
-      unknown_sender_policy: 'public',
-      denied_at: null,
-      created_at: now,
-    });
-    mg = (await getMessagingGroupByPlatform('photon', platformId))!;
-  }
-
-  const existingWiring = await getMessagingGroupAgentByPair(mg.id, ag.id);
-  if (!existingWiring) {
-    await createMessagingGroupAgent({
-      id: generateRowId('mga'),
-      messaging_group_id: mg.id,
-      agent_group_id: ag.id,
-      engage_mode: 'pattern',
-      engage_pattern: '.',
-      sender_scope: 'all',
-      ignored_message_policy: 'drop',
-      session_mode: 'shared',
-      priority: 0,
-      created_at: now,
-    });
-  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,19 +1077,43 @@ export function createPhotonV2Adapter(
   const state = new PhotonStateStore(config.stateFile, config.projectId);
   const pendingQuestions = new Map<string, { questionId: string; options: NormalizedOption[] }>();
   const answersInFlight = new Map<string, Promise<void>>();
+  // Routes of unauthorized inbound conversations, kept in memory only (never
+  // persisted) so a reply after the host accepts one goes back the way the
+  // message came instead of through cold resolution.
+  const unauthorizedRoutes = new Map<string, PhotonConversationRecord>();
 
-  function rememberInboundConversation(parsed: ParsedPhotonInbound): void {
-    const record: PhotonConversationRecord = {
+  function inboundRecord(parsed: ParsedPhotonInbound): PhotonConversationRecord {
+    return {
       spaceId: parsed.spaceId,
       agentUserId: parsed.agentUserId,
       agentHandle: parsed.agentHandle,
       platform: parsed.platform,
       lastMessageId: parsed.messageId,
     };
-    state.setConversation(parsed.platformId, record);
-    state.setConversation(`${parsed.platform}:${parsed.senderHandle}`, record);
-    state.setConversation(`group:${parsed.spaceId}`, record);
-    state.setConversation(parsed.spaceId, record);
+  }
+
+  function rememberConversation(platformId: string, record: PhotonConversationRecord): void {
+    state.setConversation(platformId, record);
+    state.setConversation(`group:${record.spaceId}`, record);
+    state.setConversation(record.spaceId, record);
+  }
+
+  function rememberUnauthorizedRoute(parsed: ParsedPhotonInbound): void {
+    unauthorizedRoutes.delete(parsed.platformId);
+    unauthorizedRoutes.set(parsed.platformId, inboundRecord(parsed));
+    while (unauthorizedRoutes.size > UNAUTHORIZED_ROUTES_MAX) {
+      const oldest = unauthorizedRoutes.keys().next().value;
+      if (oldest !== undefined) unauthorizedRoutes.delete(oldest);
+    }
+  }
+
+  /** The host is replying to a conversation it received unauthorized: persist that route. */
+  function promoteUnauthorizedRoute(key: string): PhotonConversationRecord | undefined {
+    const record = unauthorizedRoutes.get(key);
+    if (!record) return undefined;
+    unauthorizedRoutes.delete(key);
+    rememberConversation(key, record);
+    return record;
   }
 
   async function findImessageLineForPeer(peerHandle: string): Promise<string | undefined> {
@@ -1131,7 +1176,7 @@ export function createPhotonV2Adapter(
           (platform === 'sms' || platform === 'whatsapp_business') &&
           typeof phone === 'string' &&
           phone &&
-          r.abilities.some((ab) => ab.includes('sms') || ab.includes('whatsapp'))
+          r.abilities.includes(platform)
         ) {
           return client.projects.createOrGetUser({
             path: { id: config.projectId },
@@ -1154,13 +1199,7 @@ export function createPhotonV2Adapter(
       );
     }
 
-    const candidatePlatforms: PhotonPlatform[] = parsed.platform
-      ? [parsed.platform]
-      : parsed.handle.startsWith('telegram:')
-        ? ['telegram']
-        : EMAIL_RE.test(parsed.handle)
-          ? ['email', 'imessage']
-          : ['imessage', 'sms', 'whatsapp_business'];
+    const candidatePlatforms = parsed.platform ? [parsed.platform] : dmPlatformsForHandle(parsed.handle);
 
     for (const platform of candidatePlatforms) {
       if (!config.platforms.has(platform)) continue;
@@ -1186,7 +1225,7 @@ export function createPhotonV2Adapter(
           agentHandle: line,
           platform: 'imessage',
         };
-        state.setConversation(platformId, record);
+        state.setConversation(conversationKey(platformId), record);
         return record;
       }
 
@@ -1208,7 +1247,7 @@ export function createPhotonV2Adapter(
         agentHandle: agentUser.handle,
         platform,
       };
-      state.setConversation(platformId, record);
+      state.setConversation(conversationKey(platformId), record);
       return record;
     }
 
@@ -1222,8 +1261,9 @@ export function createPhotonV2Adapter(
     platformId: string,
     fn: (conversation: PhotonConversationRecord) => Promise<T>,
   ): Promise<T> {
-    const cached = state.getConversation(platformId) ?? state.getConversation(parsePhotonTarget(platformId).handle);
-    const initial = cached ?? (await resolveColdConversation(platformId));
+    const key = conversationKey(platformId);
+    const initial =
+      state.getConversation(key) ?? promoteUnauthorizedRoute(key) ?? (await resolveColdConversation(platformId));
     try {
       return await fn(initial);
     } catch (err) {
@@ -1231,8 +1271,7 @@ export function createPhotonV2Adapter(
       if (!code || !STALE_CONVERSATION_CODES.has(code)) {
         throw err;
       }
-      state.deleteConversation(platformId);
-      state.deleteConversation(parsePhotonTarget(platformId).handle);
+      state.deleteConversation(key);
       const refreshed = await resolveColdConversation(platformId);
       return fn(refreshed);
     }
@@ -1428,32 +1467,59 @@ export function createPhotonV2Adapter(
       return;
     }
 
-    rememberInboundConversation(parsed);
-
-    // Best-effort read receipt where supported (iMessage / WhatsApp / Telegram).
-    if (client) {
-      void client.projects
-        .markMessageRead({
-          path: { id: config.projectId, messageId: parsed.messageId },
-          headers: { 'idempotency-key': `nanoclaw-read:${parsed.messageId}` },
-        })
-        .catch((err) => {
-          const code = extractProblemCode(err);
-          if (!code || !NON_FATAL_SIGNAL_CODES.has(code)) {
-            log.debug('Photon: markMessageRead failed', {
-              messageId: parsed.messageId,
-              err: describePhotonError(err),
-            });
-          }
-        });
+    // The router decides who reaches an agent. Ask the same question first, so
+    // a sender it is about to drop gets no persisted route (only a bounded
+    // in-memory one), no read receipt, and no attachment download.
+    let authorized = false;
+    try {
+      authorized = await isInboundAuthorized(parsed.platformId, parsed.senderHandle);
+    } catch (err) {
+      log.warn('Photon: could not check inbound authorization, treating sender as unauthorized', {
+        platformId: parsed.platformId,
+        err: describePhotonError(err),
+      });
     }
 
     const stagedAttachments: PhotonStagedAttachment[] = [];
     const failures: string[] = [];
-    for (const ref of parsed.attachments) {
-      const outcome = await downloadInboundAttachment(ref);
-      if (outcome.staged) stagedAttachments.push(outcome.staged);
-      if (outcome.failure) failures.push(outcome.failure);
+    if (authorized) {
+      unauthorizedRoutes.delete(parsed.platformId);
+      rememberConversation(parsed.platformId, inboundRecord(parsed));
+
+      // Best-effort read receipt where supported (iMessage / WhatsApp / Telegram); not awaited.
+      if (client) {
+        void client.projects
+          .markMessageRead({
+            path: { id: config.projectId, messageId: parsed.messageId },
+            headers: { 'idempotency-key': `nanoclaw-read:${parsed.messageId}` },
+          })
+          .catch((err) => {
+            const code = extractProblemCode(err);
+            if (!code || !NON_FATAL_SIGNAL_CODES.has(code)) {
+              log.debug('Photon: markMessageRead failed', {
+                messageId: parsed.messageId,
+                err: describePhotonError(err),
+              });
+            }
+          });
+      }
+
+      for (const ref of parsed.attachments.slice(0, MAX_INBOUND_ATTACHMENTS_PER_MESSAGE)) {
+        const outcome = await downloadInboundAttachment(ref);
+        if (outcome.staged) stagedAttachments.push(outcome.staged);
+        if (outcome.failure) failures.push(outcome.failure);
+      }
+      const overLimit = parsed.attachments.length - MAX_INBOUND_ATTACHMENTS_PER_MESSAGE;
+      if (overLimit > 0) {
+        failures.push(
+          `[${overLimit} more attachment(s) skipped — limit is ${MAX_INBOUND_ATTACHMENTS_PER_MESSAGE} per message]`,
+        );
+      }
+    } else {
+      rememberUnauthorizedRoute(parsed);
+      if (parsed.attachments.length > 0) {
+        failures.push(`[${parsed.attachments.length} attachment(s) not downloaded — sender is not authorized]`);
+      }
     }
 
     const textParts = [
@@ -1465,24 +1531,15 @@ export function createPhotonV2Adapter(
     ].filter(Boolean);
     const finalText = textParts.join('\n').trim();
     if (!finalText && stagedAttachments.length === 0) {
-      state.markHandledMessage(parsed.messageId);
+      if (authorized) state.markHandledMessage(parsed.messageId);
       return;
-    }
-
-    if (!parsed.isGroup && config.autoWire && config.allowedUsers.includes('*')) {
-      try {
-        getDb();
-        await ensureWildcardPhotonDmWiring(parsed.platformId);
-      } catch (_err) {
-        // Central DB inactive in isolated adapter unit tests
-      }
     }
 
     setupConfig.onMetadata(parsed.platformId, undefined, parsed.isGroup);
 
     const namespacedSender = `photon:${parsed.senderHandle}`;
     const pending = pendingQuestions.get(parsed.platformId);
-    if (pending && finalText.startsWith('/')) {
+    if (authorized && pending && finalText.startsWith('/')) {
       const cmd = finalText.toLowerCase();
       const matched = pending.options.find((o) => optionToCommand(o.label) === cmd);
       if (matched) {
@@ -1509,18 +1566,23 @@ export function createPhotonV2Adapter(
       timestamp: parsed.timestamp,
     };
 
+    // The router still sees an unauthorized message (text only), so it records
+    // the drop; the channel-card interceptor registered at the end of this
+    // file keeps it from becoming an owner approval card.
     await setupConfig.onInbound(parsed.platformId, null, inbound);
-    state.markHandledMessage(parsed.messageId);
+    if (authorized) state.markHandledMessage(parsed.messageId);
     log.info('Photon message received', {
       platform: parsed.platform,
       platformId: parsed.platformId,
       isGroup: parsed.isGroup,
+      authorized,
     });
   }
 
   function startEventStream(): void {
     if (!runtime) return;
     let epoch = 0;
+    let halted = false;
     let pendingCount = 0;
     let queue: Promise<void> = Promise.resolve();
 
@@ -1540,7 +1602,7 @@ export function createPhotonV2Adapter(
     socket = sock;
 
     const scheduleReconnect = (reason: string, delayMs: number): void => {
-      if (shuttingDown) return;
+      if (shuttingDown || halted) return;
       log.warn('Photon: event stream restarting', { reason, delayMs });
       epoch += 1;
       subscribed = false;
@@ -1549,6 +1611,24 @@ export function createPhotonV2Adapter(
       reconnectTimer = setTimeout(() => {
         if (!shuttingDown) sock.connect();
       }, delayMs);
+    };
+
+    // Photon marks an error that reconnecting cannot fix (for example a rejected
+    // API version) as fatal and not retryable.
+    const isTerminalError = (error: unknown): boolean => {
+      const e = asRecord(error);
+      return e?.fatal === true && e.retryable === false;
+    };
+
+    const haltStream = (reason: string): void => {
+      halted = true;
+      epoch += 1;
+      subscribed = false;
+      clearTimeout(reconnectTimer);
+      sock.disconnect();
+      log.error('Photon: event stream stopped on a non-retryable error — fix the cause and restart NanoClaw', {
+        reason,
+      });
     };
 
     sock.on('connect', () => {
@@ -1563,7 +1643,16 @@ export function createPhotonV2Adapter(
           return;
         }
         if (!ack?.ok) {
-          scheduleReconnect(`subscribe refused: ${JSON.stringify(ack?.error ?? ack).slice(0, 240)}`, 15_000);
+          const reason = `subscribe refused: ${JSON.stringify(ack?.error ?? ack).slice(0, 240)}`;
+          if (isTerminalError(ack?.error)) {
+            haltStream(reason);
+            return;
+          }
+          const retryAfterMs = asRecord(ack?.error)?.retryAfterMs;
+          scheduleReconnect(
+            reason,
+            Math.max(SUBSCRIBE_REFUSED_RETRY_MS, typeof retryAfterMs === 'number' ? retryAfterMs : 0),
+          );
           return;
         }
         if (ack.apiVersion && ack.apiVersion !== PHOTON_API_VERSION) {
@@ -1622,6 +1711,10 @@ export function createPhotonV2Adapter(
     });
 
     sock.on('delivery_error', (error: unknown) => {
+      if (isTerminalError(error)) {
+        haltStream(`delivery_error: ${JSON.stringify(error).slice(0, 240)}`);
+        return;
+      }
       log.warn('Photon: stream delivery_error', { error });
     });
 
@@ -1672,11 +1765,21 @@ export function createPhotonV2Adapter(
         },
       });
 
+      if (config.allowedUsers.length === 0) {
+        log.warn(
+          'Photon: PHOTON_ALLOWED_USERS IS EMPTY — no owner handle is wired, so every inbound Photon message will be dropped. ' +
+            'Set PHOTON_ALLOWED_USERS in .env to your own handle(s) (+14155550100, you@example.com, telegram:<user_id>) and restart.',
+        );
+      }
+
       // Auto-wire configured PHOTON_ALLOWED_USERS handles into the central DB when running on the host.
       if (config.autoWire && config.allowedUsers.length > 0) {
         try {
           getDb();
-          const wired = await wirePhotonAllowedUsers({ allowedUsers: config.allowedUsers });
+          const wired = await wirePhotonAllowedUsers({
+            allowedUsers: config.allowedUsers,
+            platforms: config.platforms,
+          });
           if (wired) {
             log.info('Photon: ensured owner DM wirings for PHOTON_ALLOWED_USERS', {
               agentGroupId: wired.agentGroupId,
@@ -1713,6 +1816,22 @@ export function createPhotonV2Adapter(
 
     isConnected(): boolean {
       return Boolean(socket?.connected && subscribed);
+    },
+
+    /**
+     * DM platform id the host uses for approval cards to an owner: the same
+     * photon:<platform>:<handle> id that owner's inbound messages carry, so
+     * replies to the card match it. Prefers a channel the handle has already
+     * written on, else the first enabled one.
+     */
+    async openDM(userHandle: string): Promise<string> {
+      const handle = normalizePhotonHandle(userHandle);
+      const platforms = handle ? dmPlatformsForHandle(handle).filter((p) => config.platforms.has(p)) : [];
+      if (platforms.length === 0) {
+        throw new Error(`Photon: no enabled platform (PHOTON_PLATFORMS) can reach ${userHandle}`);
+      }
+      const known = platforms.find((p) => state.getConversation(photonDmPlatformId(p, handle)));
+      return photonDmPlatformId(known ?? platforms[0]!, handle);
     },
 
     async deliver(platformId: string, _threadId: string | null, message: OutboundMessage): Promise<string | undefined> {
@@ -1861,7 +1980,13 @@ registerChannelAdapter('photon', {
 
     const origin = normalizePhotonOrigin(process.env.PHOTON_API_ORIGIN ?? env.PHOTON_API_ORIGIN);
     const platforms = parseConfiguredPlatforms(process.env.PHOTON_PLATFORMS ?? env.PHOTON_PLATFORMS);
-    const allowedUsers = parseAllowedUsers(process.env.PHOTON_ALLOWED_USERS ?? env.PHOTON_ALLOWED_USERS);
+    let allowedUsers: string[];
+    try {
+      allowedUsers = parseAllowedUsers(process.env.PHOTON_ALLOWED_USERS ?? env.PHOTON_ALLOWED_USERS);
+    } catch (err) {
+      log.error(`Photon: ${describePhotonError(err)} Channel not started.`);
+      return null;
+    }
     const autoWire = !isFalseFlag(process.env.PHOTON_AUTO_WIRE ?? env.PHOTON_AUTO_WIRE);
     const maxInline =
       Number(process.env.PHOTON_MAX_INLINE_ATTACHMENT_BYTES ?? env.PHOTON_MAX_INLINE_ATTACHMENT_BYTES) ||
@@ -1885,3 +2010,10 @@ registerChannelAdapter('photon', {
   },
   defaults: PHOTON_DEFAULTS,
 });
+
+// Messages from anyone outside PHOTON_ALLOWED_USERS are dropped, not offered
+// to the owner. Without this the host would send the owner a "New direct
+// message" card with Connect buttons for every new Photon conversation (one
+// per sub-platform for a phone number, without limit on email). The router
+// records the drop before it consults the channel-request gate.
+registerChannelCardInterceptor('photon', async () => 'handled');

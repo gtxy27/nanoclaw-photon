@@ -4,6 +4,13 @@ All notable changes to NanoClaw will be documented in this file.
 
 ## [Unreleased]
 
+### Photon template
+
+- **Photon 2.0 is the channel, set up from `.env`.** The `photon` adapter ships preinstalled; [docs/photon-setup.md](docs/photon-setup.md) is the setup guide (`selfRun.guide`). `nanoclaw.sh` stops until `PHOTON_PROJECT_ID` and `PHOTON_API_KEY` are set, and setup no longer offers upstream's channel picker or Slack perk. `/add-imessage` refuses its hosted backend and `scripts/photon-setup.ts` (Photon 1.0) refuses to run.
+- **Setup asks before installing anything and runs no downloaded script.** On macOS, missing Node or Docker is installed with Homebrew only after a y/N showing the exact `brew install` commands; on Linux both are prerequisites. On Linux, a missing `jq` is installed only after the same y/N showing the exact package-manager command, and the service step prints the `acl` install instead of running it. OneCLI runs from a vendored compose file with digest-pinned images and Prisma's update check off, and its CLI is checked against a pinned SHA-256. Iron Proxy builds on digest-pinned base images. The Codex hint names only the pinned npm install.
+- **Nothing private or remote is fetched by default.** No NanoClaw agent image is pinned or looked up (`agent-images.json` and `container/release-image.sh` are gone), so the image is built locally without an account. Templates are never cloned: setup and `create_agent` use only `templates/`, and `ncl templates list --registry` is removed.
+- **No telemetry unless you opt in.** Setup diagnostics need `NANOCLAW_DIAGNOSTICS=1`, and agent containers run Claude Code with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+
 ## [2026.11.0] - 2026-11-20
 
 NanoClaw 2026.11.0 is the new stable release, so `/update-nanoclaw` on the default `stable` channel now offers it. 🦐 It covers everything since 2026.10.0 and was tested on the `beta` channel through nine pre-releases. Five changes you'll notice first:

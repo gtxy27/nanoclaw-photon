@@ -152,7 +152,7 @@ function liveGrant(approvalId: string, payload: Record<string, unknown>): Pendin
 beforeEach(() => {
   vi.clearAllMocks();
   liveApprovals.clear();
-  mockEnsureTemplateLocal.mockResolvedValue({ dir: '/tmp/templates/sales/sdr', fetched: true, commit: 'c0ffee' });
+  mockEnsureTemplateLocal.mockReturnValue({ dir: '/tmp/templates/sales/sdr' });
   mockCreateAgentFromTemplate.mockResolvedValue({ group: { id: 'ag-sdr', name: 'SDR', folder: 'sdr' }, report: [] });
 });
 
@@ -530,15 +530,17 @@ describe('create_agent — from a template', () => {
     expect(notifyTexts().at(-1)).toContain('Agent "sdr" created from template "sales/sdr"');
   });
 
-  it('a failed download creates nothing and says so', async () => {
+  it('a template that is not on this machine creates nothing and says so', async () => {
     mockGetContainerConfig.mockReturnValue({ cli_scope: 'global' });
-    mockEnsureTemplateLocal.mockRejectedValue(new Error('Could not clone the template library'));
+    mockEnsureTemplateLocal.mockImplementation(() => {
+      throw new Error('template "sales/sdr" is not on this machine');
+    });
 
     await runCreateAgent({ name: 'SDR', template: 'sales/sdr' });
 
     expect(mockCreateAgentFromTemplate).not.toHaveBeenCalled();
     expect(mockCreateAgentGroup).not.toHaveBeenCalled();
-    expect(notifyTexts().at(-1)).toContain('Could not clone the template library. Nothing was created.');
+    expect(notifyTexts().at(-1)).toContain('is not on this machine. Nothing was created.');
   });
 
   it('a malformed ref is answered before any approval is asked for', async () => {
@@ -557,10 +559,10 @@ describe('create_agent — from a template', () => {
     await runCreateAgent({ name: 'SDR', instructions: 'ignored', template: 'sales/sdr' });
     await runCreateAgent({ name: 'Ops', template: 'local/one' });
 
-    expect(mockEnsureTemplateLocal).not.toHaveBeenCalled(); // nothing is downloaded before approval
-    const [library, local] = mockRequestApproval.mock.calls.map((c) => c[0] as Record<string, unknown>);
-    expect(library.payload).toEqual({ name: 'SDR', instructions: null, template: 'sales/sdr' });
-    expect(library.question).toContain('template "sales/sdr" (downloaded from the public template library)');
+    expect(mockEnsureTemplateLocal).not.toHaveBeenCalled(); // nothing is looked up before approval
+    const [missing, local] = mockRequestApproval.mock.calls.map((c) => c[0] as Record<string, unknown>);
+    expect(missing.payload).toEqual({ name: 'SDR', instructions: null, template: 'sales/sdr' });
+    expect(missing.question).toContain('template "sales/sdr" (not on this machine');
     expect(local.question).toContain('template "local/one" (already on this machine)');
   });
 

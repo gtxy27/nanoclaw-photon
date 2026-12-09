@@ -24,7 +24,7 @@ The right frame is: does this agent need its own memory and context that builds 
 ### Templates
 
 - If relevant, you can offer to create an agent from a predefined template.
-- If the user shows interest: `ncl templates list` (templates on this machine), then `ncl templates list --registry` for the public library.
+- If the user shows interest: `ncl templates list` lists the templates on this machine. Only those can be used; nothing is downloaded.
 - Use a template only once the user has picked it. Pass the chosen ref as `template: "sales/sdr"`.
 - A template supplies the persona: `instructions` passed alongside `template` are **ignored**.
 

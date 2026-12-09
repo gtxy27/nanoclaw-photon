@@ -1,6 +1,6 @@
 /**
  * Runs the real setup/lib/node-version.sh and setup/install-node.sh under bash,
- * on a PATH holding only stub node / brew / apt-get and a few coreutils.
+ * on a PATH holding only stub node / brew and a few coreutils.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -57,10 +57,10 @@ function fakeNode(dir: string, version: string): void {
   fs.writeFileSync(path.join(dir, '.node-version'), `v${version}\n`);
 }
 
-// The system-dir lists point at an empty dir, so the host's own Node never leaks in.
+// The system-dir list points at an empty dir, so the host's own Node never leaks in.
 function run(args: string[], env: Record<string, string> = {}): { status: number | null; out: string } {
   const sys = path.join(tmp, 'sys');
-  const base = { PATH: bin, HOME: path.join(tmp, 'home'), NODE_APT_DIRS: sys, NODE_SYSTEM_DIRS: sys };
+  const base = { PATH: bin, HOME: path.join(tmp, 'home'), NODE_SYSTEM_DIRS: sys };
   const r = spawnSync(BASH, args, { encoding: 'utf8', env: { ...base, ...env } });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
@@ -70,52 +70,49 @@ const field = (out: string, name: string) => out.match(new RegExp(`^${name}: (.*
 
 describe('node-version.sh', () => {
   it.each([
-    ['22.23.4', true, '22'],
-    ['v24.22.1', true, '24'],
-    ['26.12.1', true, '26'],
-    ['27.0.0', true, ''],
-    ['22.23.3', false, '22'],
-    ['24.22.0', false, '24'],
-    ['26.2.5', false, '26'],
-    ['20.19.5', false, '22'],
-    ['25.3.0', false, ''],
-    ['v27.0.0-nightly20261018f88a1d25e9', false, ''],
-  ])('%s: meets minimum %s, install line "%s"', (version, meets, line) => {
-    const src = 'source "$1"; node_meets_minimum "$2" && echo yes || echo no; node_install_line "$2" || :';
-    expect(run(['-c', src, '_', LIB, version]).out.trim()).toBe(`${meets ? 'yes' : 'no'}\n${line}`.trim());
+    ['22.23.4', true],
+    ['v24.22.1', true],
+    ['26.12.1', true],
+    ['27.0.0', true],
+    ['22.23.3', false],
+    ['24.22.0', false],
+    ['26.2.5', false],
+    ['20.19.5', false],
+    ['25.3.0', false],
+    ['v27.0.0-nightly20261018f88a1d25e9', false],
+  ])('%s: meets minimum %s', (version, meets) => {
+    const src = 'source "$1"; node_meets_minimum "$2" && echo yes || echo no';
+    expect(run(['-c', src, '_', LIB, version]).out.trim()).toBe(meets ? 'yes' : 'no');
   });
 });
 
 describe('setup/install-node.sh', () => {
+  // On Linux Node is a prerequisite: nothing is downloaded, and nothing runs
+  // with sudo, whatever installers the host has.
   function linux(): void {
     stub(bin, 'uname', 'echo Linux');
-    stub(bin, 'curl', `echo "curl $*" >> ${log}`);
-    stub(bin, 'sudo', `echo "sudo $*" >> ${log}; [ "$1" = -E ] && shift; exec "$@"`);
-    stub(bin, 'apt-get', `echo "apt-get $*" >> ${log}; echo v22.23.4 > ${bin}/.node-version`);
+    for (const tool of ['curl', 'sudo', 'apt-get', 'uvx']) stub(bin, tool, `echo "${tool} $*" >> ${log}`);
   }
 
-  it('upgrades an unpatched system Node through nodesource on Linux', () => {
-    fakeNode(bin, '22.20.0');
+  it('stops with where to get Node when Linux has none', () => {
     linux();
-    const r = run([INSTALL_NODE], { NODE_APT_DIRS: bin });
-    expect(field(r.out, 'STATUS')).toBe('installed');
-    expect(field(r.out, 'NODE_VERSION')).toBe('v22.23.4');
-    // curl and sudo run as one pipeline, so their two lines land in either order.
-    expect(calls().slice(0, 2).sort()).toEqual([
-      'curl -fsSL https://deb.nodesource.com/setup_22.x',
-      'sudo -E /bin/bash -',
-    ]);
-    expect(calls().slice(2)).toEqual(['sudo apt-get install -y nodejs', 'apt-get install -y nodejs']);
+    const r = run([INSTALL_NODE]);
+    expect(r.status).toBe(1);
+    expect(field(r.out, 'STATUS')).toBe('failed');
+    expect(field(r.out, 'ERROR')).toBe(
+      'Node is not installed. Install Node (minimum 22.23.4 / 24.22.1 / 26.12.1) from https://nodejs.org/en/download, then re-run setup.',
+    );
+    expect(calls()).toEqual([]);
   });
 
-  it("stops before sudo when Linux's Node comes from a version manager", () => {
+  it("stops with where to update it when Linux's Node is below the minimum", () => {
     fakeNode(bin, '22.20.0');
     linux();
     const r = run([INSTALL_NODE]);
     expect(r.status).toBe(1);
     expect(field(r.out, 'ERROR')).toBe(
       `Node v22.20.0 at ${bin}/node does not meet the minimum (22.23.4 / 24.22.1 / 26.12.1). ` +
-        'Update Node in your version manager to 22.23.4 or newer, then re-run setup.',
+        'Update it (https://nodejs.org/en/download), then re-run setup.',
     );
     expect(calls()).toEqual([]);
   });
@@ -129,7 +126,7 @@ describe('setup/install-node.sh', () => {
       'brew',
       `echo "brew $*" >> ${log}; case "$1" in --prefix) echo ${path.dirname(keg)} ;; install) echo v22.23.4 > ${keg}/.node-version ;; esac`,
     );
-    const r = run([INSTALL_NODE]);
+    const r = run([INSTALL_NODE], { NANOCLAW_PREREQ_INSTALL_OK: '1' });
     expect(field(r.out, 'STATUS')).toBe('installed');
     expect(field(r.out, 'NODE_VERSION')).toBe('v22.23.4');
     expect(field(r.out, 'NOTE')).toBe(
@@ -146,9 +143,20 @@ describe('setup/install-node.sh', () => {
       'brew',
       `case "$1" in --prefix) echo ${path.dirname(keg)} ;; install) echo v22.23.4 > ${keg}/.node-version ;; esac`,
     );
-    const r = run([INSTALL_NODE], { PATH: `${keg}:${bin}` });
+    const r = run([INSTALL_NODE], { PATH: `${keg}:${bin}`, NANOCLAW_PREREQ_INSTALL_OK: '1' });
     expect(field(r.out, 'STATUS')).toBe('installed');
     expect(field(r.out, 'NOTE')).toBeUndefined();
+  });
+
+  // nanoclaw.sh shows the brew command and asks; without that yes, brew never runs.
+  it('runs no brew on macOS unless the user said yes', () => {
+    stub(bin, 'uname', 'echo Darwin');
+    stub(bin, 'brew', `echo "brew $*" >> ${log}`);
+    const r = run([INSTALL_NODE]);
+    expect(r.status).toBe(1);
+    expect(field(r.out, 'STATUS')).toBe('failed');
+    expect(field(r.out, 'ERROR')).toContain('brew install node@22');
+    expect(calls()).toEqual([]);
   });
 });
 
@@ -478,7 +486,7 @@ describe('nanoclaw.sh hand-off', () => {
     // The PATH recovery before `exec pnpm ... setup:auto`, which registers the
     // service with `command -v node`; the exec is swapped for a print of it.
     const source = fs.readFileSync(path.join(ROOT, 'nanoclaw.sh'), 'utf8');
-    const start = source.indexOf('# setup.sh may have just installed Node/npm/pnpm');
+    const start = source.indexOf('# setup.sh may have just installed pnpm');
     const end = source.indexOf('exec pnpm --silent run setup:auto "$@"');
     expect(start, 'hand-off section not found in nanoclaw.sh').toBeGreaterThanOrEqual(0);
     fakeNode(bin, '24.10.0');

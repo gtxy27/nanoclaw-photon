@@ -11,7 +11,7 @@ const fixture = vi.hoisted(() => ({
   runWindowedStep: vi.fn(),
   sudoUpFront: vi.fn(),
   message: vi.fn(),
-  dockerSudo: 'install' as 'install' | 'start' | 'group' | undefined,
+  dockerSudo: 'start' as 'start' | 'group' | undefined,
   wsl: false,
 }));
 vi.mock('./providers/index.js', () => ({}));
@@ -70,7 +70,7 @@ const processHandlers = ['uncaughtException', 'unhandledRejection'].map(
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
-  fixture.dockerSudo = 'install';
+  fixture.dockerSudo = 'start';
   fixture.wsl = false;
   vi.stubEnv('PATH', process.env.PATH);
   vi.stubEnv('NANOCLAW_REEXEC_SG', '1');
@@ -107,20 +107,11 @@ async function runWizardUntilExit(): Promise<void> {
 }
 
 describe('container step: sudo up front', () => {
-  it('asks for sudo before the step when Docker is missing', async () => {
+  it('asks for sudo before the step when the step will have to start Docker', async () => {
     await runWizardUntilExit();
     expect(fixture.sudoUpFront).toHaveBeenCalledOnce();
-    expect(fixture.message).toHaveBeenCalledWith(expect.stringContaining('Setup needs to install Docker'));
-    expect(fixture.runWindowedStep).toHaveBeenCalledWith('container', expect.anything());
-    expect(fixture.sudoUpFront.mock.invocationCallOrder[0]).toBeLessThan(
-      fixture.runWindowedStep.mock.invocationCallOrder[0],
-    );
-  });
-
-  it('asks too when Docker is installed but the step will have to start it', async () => {
-    fixture.dockerSudo = 'start';
-    await runWizardUntilExit();
     expect(fixture.message).toHaveBeenCalledWith(expect.stringContaining('Setup needs to start Docker'));
+    expect(fixture.runWindowedStep).toHaveBeenCalledWith('container', expect.anything());
     expect(fixture.sudoUpFront.mock.invocationCallOrder[0]).toBeLessThan(
       fixture.runWindowedStep.mock.invocationCallOrder[0],
     );
@@ -136,7 +127,6 @@ describe('container step: sudo up front', () => {
   // `group`: Docker runs but its socket refuses the user, so the step will
   // `usermod` them into the docker group.
   it.each([
-    ['install', 'install Docker', 'install Docker yourself first'],
     ['start', 'start Docker', 'start Docker yourself first'],
     [
       'group',

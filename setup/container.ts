@@ -185,6 +185,8 @@ export async function run(args: string[]): Promise<void> {
     process.exit(4);
   }
 
+  // Homebrew installs it on macOS once the user said yes in nanoclaw.sh; on
+  // Linux, or without that yes, the script only says what to install.
   if (!commandExists('docker')) {
     log.info('Docker not found — running setup/install-docker.sh');
     try {
@@ -215,8 +217,7 @@ export async function run(args: string[]): Promise<void> {
 
     // Socket is unreachable due to group perms — current shell's supplementary
     // groups are fixed at login, so `usermod -aG docker` doesn't affect us
-    // until next login. Ensure the user is in the docker group (install-docker.sh
-    // does this on fresh installs, but skips when Docker is already present),
+    // until next login. Ensure the user is in the docker group,
     // then re-exec under `sg docker` so the child picks up docker as its
     // primary group and can talk to /var/run/docker.sock without a logout.
     if (status === 'no-permission' && getPlatform() === 'linux' && commandExists('sg')) {

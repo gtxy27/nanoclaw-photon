@@ -8,16 +8,17 @@ export const SUDO_PROMPT = '   [sudo] password for %p: ';
 
 export type SudoUpFront = 'not-needed' | 'granted' | 'refused';
 
-export type DockerSudoReason = 'install' | 'start' | 'group';
+export type DockerSudoReason = 'start' | 'group';
 
 /**
- * Why the container step will call sudo here, if it will. Besides installing
- * a missing Docker, on Linux it runs `sudo systemctl start docker` whenever
- * `docker info` fails, and `sudo usermod` when the socket refuses the user.
+ * Why the container step will call sudo here, if it will. On Linux it runs
+ * `sudo systemctl start docker` whenever `docker info` fails, and
+ * `sudo usermod` when the socket refuses the user. A missing Docker is a
+ * prerequisite the step reports; nothing is installed with sudo.
  */
 export function dockerSudoReason(): DockerSudoReason | undefined {
   if (getPlatform() !== 'linux' || isRoot()) return undefined;
-  if (!commandExists('docker')) return 'install';
+  if (!commandExists('docker')) return undefined;
   // A hung daemon holds this for the full 15 s. It runs once, and the step's
   // own `docker info` (no timeout) would hang on the same daemon anyway.
   const info = spawnSync('docker', ['info'], {

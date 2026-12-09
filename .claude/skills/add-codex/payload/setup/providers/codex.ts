@@ -154,14 +154,12 @@ export function readPinnedCodexVersion(root: string): string | undefined {
   }
 }
 
-/** OpenAI's installer (no sudo, into ~/.local/bin), then npm for a prefix it can write. */
+/**
+ * The pinned npm install, and nothing without a pin: setup never suggests a
+ * downloaded installer script or an unpinned version.
+ */
 export function codexInstallCommands(version?: string): string[] {
-  return version
-    ? [
-        `curl -fsSL https://chatgpt.com/codex/install.sh | sh -s -- --release ${version}`,
-        `npm install -g @openai/codex@${version}`,
-      ]
-    : ['curl -fsSL https://chatgpt.com/codex/install.sh | sh', 'npm install -g @openai/codex'];
+  return version ? [`npm install -g @openai/codex@${version}`] : [];
 }
 
 type CodexCli =
@@ -195,7 +193,7 @@ export function resolveCodexCli(root: string, home: string): CodexCli {
       ok: false,
       error: 'codex_cli_missing',
       message:
-        "The Codex CLI isn't installed on this machine, and container/cli-tools.json has no exact @openai/codex version to run instead. Install the Codex CLI (below) or run the /add-codex skill again, then re-run setup in a new terminal — or choose the API key option instead.",
+        "The Codex CLI isn't installed on this machine, and container/cli-tools.json has no exact @openai/codex version to run instead. Run the /add-codex skill again so it pins one, then re-run setup in a new terminal — or choose the API key option instead.",
       install: codexInstallCommands(),
     };
   }
@@ -830,12 +828,11 @@ async function signIn(
   );
 }
 
-/** OpenAI's installer first: npm works only where it can install globally. */
+/** The pinned npm install, when there is a pin to name. */
 function printInstallCommands(install: string[]): void {
-  console.log(k.dim("   Install the Codex CLI with OpenAI's installer (no sudo, into ~/.local/bin):"));
-  console.log(`     ${install[0]}`);
-  console.log(k.dim('   or with npm, if it can install globally:'));
-  console.log(`     ${install[1]}`);
+  if (install.length === 0) return;
+  console.log(k.dim('   Install the pinned Codex CLI with npm, if it can install globally:'));
+  for (const command of install) console.log(`     ${command}`);
 }
 
 function runInherit(

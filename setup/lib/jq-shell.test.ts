@@ -32,6 +32,8 @@ interface Machine {
   upgradeOk?: boolean;
   /** pacman's lists are gone after its first run, as if something cleared them meanwhile. */
   pacmanForgetsLists?: boolean;
+  /** The user said yes to the install command (nanoclaw.sh exports NANOCLAW_PREREQ_INSTALL_OK=1). */
+  installOk?: boolean;
 }
 
 let dir: string;
@@ -97,7 +99,12 @@ function run(m: Machine): { rc: number; log: string[] } {
     '/bin/bash',
     ['-c', `set -euo pipefail; source '${LIB}'; if ensure_jq; then echo rc=0; else echo rc=1; fi`],
     {
-      env: { PATH: bin, HOME: dir, ...(m.upgradeOk ? { NANOCLAW_PACMAN_UPGRADE: '1' } : {}) },
+      env: {
+        PATH: bin,
+        HOME: dir,
+        ...(m.upgradeOk ? { NANOCLAW_PACMAN_UPGRADE: '1' } : {}),
+        ...(m.installOk ? { NANOCLAW_PREREQ_INSTALL_OK: '1' } : {}),
+      },
       encoding: 'utf8',
     },
   );
@@ -108,7 +115,7 @@ function run(m: Machine): { rc: number; log: string[] } {
 
 describe('jq install (setup/lib/jq.sh)', { timeout: 20_000 }, () => {
   it('installs jq with apt-get through sudo -n, never a prompt', () => {
-    const r = run({ pkg: 'apt-get', sudo: 'cached' });
+    const r = run({ pkg: 'apt-get', sudo: 'cached', installOk: true });
     expect(r.rc).toBe(0);
     expect(r.log).toHaveLength(2);
     expect(r.log[0]).toMatch(/^sudo -n env .*apt-get install -y -qq jq$/);
@@ -116,7 +123,7 @@ describe('jq install (setup/lib/jq.sh)', { timeout: 20_000 }, () => {
   });
 
   it('refreshes empty package lists once, then retries', () => {
-    const r = run({ pkg: 'apt-get', sudo: 'cached', staleLists: true });
+    const r = run({ pkg: 'apt-get', sudo: 'cached', staleLists: true, installOk: true });
     expect(r.rc).toBe(0);
     expect(r.log.filter((l) => l.startsWith('apt-get'))).toEqual([
       'apt-get install -y -qq jq',
@@ -141,7 +148,14 @@ describe('jq install (setup/lib/jq.sh)', { timeout: 20_000 }, () => {
   });
 
   it('without a yes, never upgrades, even when the lists go before the retry', () => {
-    const r = run({ pkg: 'pacman', sudo: 'cached', staleLists: true, pacmanSynced: true, pacmanForgetsLists: true });
+    const r = run({
+      pkg: 'pacman',
+      sudo: 'cached',
+      staleLists: true,
+      pacmanSynced: true,
+      pacmanForgetsLists: true,
+      installOk: true,
+    });
     expect(r.rc).toBe(1);
     expect(r.log.filter((l) => l.startsWith('pacman'))).toEqual(['pacman -S --noconfirm --needed jq']);
   });
@@ -152,28 +166,44 @@ describe('jq install (setup/lib/jq.sh)', { timeout: 20_000 }, () => {
     ['synced into a sync folder this user cannot list', { pacmanSynced: true, pacmanLocked: 'sync' }],
     ['synced under a DBPath this user cannot enter', { pacmanSynced: true, pacmanLocked: 'dbpath' }],
   ])('never upgrades a pacman system that %s, even after a yes', (_name, m) => {
-    const r = run({ pkg: 'pacman', sudo: 'cached', staleLists: true, upgradeOk: true, ...m });
+    const r = run({ pkg: 'pacman', sudo: 'cached', staleLists: true, upgradeOk: true, installOk: true, ...m });
     expect(r.rc).toBe(1);
     expect(r.log.filter((l) => l.startsWith('pacman'))).toEqual(['pacman -S --noconfirm --needed jq']);
   });
 
   // A stub can't check a manager's flags, only that setup finds it and runs it with sudo -n.
   it.each(['dnf', 'yum', 'zypper', 'pacman', 'apk'])('installs jq with %s on distros without apt', (pkg) => {
-    const r = run({ pkg, sudo: 'cached', pacmanSynced: true });
+    const r = run({ pkg, sudo: 'cached', pacmanSynced: true, installOk: true });
     expect(r.rc).toBe(0);
     expect(r.log[0]).toMatch(new RegExp(`^sudo -n env .* ${pkg} .*jq$`));
   });
 
   it('runs the package manager directly as root', () => {
-    const r = run({ uid: 0, pkg: 'apt-get', sudo: 'password' });
+    const r = run({ uid: 0, pkg: 'apt-get', sudo: 'password', installOk: true });
     expect(r.rc).toBe(0);
     expect(r.log).toEqual(['apt-get install -y -qq jq']);
   });
 
-  it('uses Homebrew on a Mac without jq, with no sudo', () => {
-    const r = run({ os: 'Darwin', pkg: 'brew', sudo: 'password' });
+  it('uses Homebrew on a Mac without jq, with no sudo, once the user said yes', () => {
+    const r = run({ os: 'Darwin', pkg: 'brew', sudo: 'password', installOk: true });
     expect(r.rc).toBe(0);
     expect(r.log).toEqual(['brew install jq']);
+  });
+
+  it('runs no brew on a Mac without that yes', () => {
+    const r = run({ os: 'Darwin', pkg: 'brew', sudo: 'password' });
+    expect(r.rc).toBe(1);
+    expect(r.log).toEqual([]);
+  });
+
+  // Linux installs need the same yes as Homebrew, even where sudo would not ask.
+  it.each<[string, Machine]>([
+    ['passwordless sudo', { pkg: 'apt-get', sudo: 'cached' }],
+    ['root', { uid: 0, pkg: 'apt-get' }],
+    ['dnf', { pkg: 'dnf', sudo: 'cached' }],
+    ['a pacman that has synced', { pkg: 'pacman', sudo: 'cached', pacmanSynced: true }],
+  ])('runs no package manager on Linux without that yes (%s)', (_name, m) => {
+    expect(run(m)).toEqual({ rc: 1, log: [] });
   });
 
   it('does nothing when jq is already there', () => {
@@ -184,33 +214,39 @@ describe('jq install (setup/lib/jq.sh)', { timeout: 20_000 }, () => {
     ['no package manager it knows', { sudo: 'cached' }],
     ['no sudo', { pkg: 'apt-get' }],
   ])('reports jq missing with %s, running nothing', (_name, m) => {
-    expect(run(m)).toEqual({ rc: 1, log: [] });
+    expect(run({ installOk: true, ...m })).toEqual({ rc: 1, log: [] });
   });
 
   it('gives up without prompting when sudo needs a password', () => {
-    const r = run({ pkg: 'apt-get', sudo: 'password' });
+    const r = run({ pkg: 'apt-get', sudo: 'password', installOk: true });
     expect(r.rc).toBe(1);
     expect(r.log.length).toBeGreaterThan(0);
     expect(r.log.every((l) => l.startsWith('sudo -n '))).toBe(true);
   });
 });
 
-// The real nanoclaw.sh and setup.sh in a copy of the repo, with Node and pnpm stubbed.
+// The real nanoclaw.sh and setup.sh in a copy of the repo, with Node, pnpm and Docker stubbed.
 const COPIED = ['nanoclaw.sh', 'setup.sh', 'assets/setup-splash.txt'].concat(
   ['diagnostics', 'jq', 'node-version', 'sudo-preflight'].map((lib) => `setup/lib/${lib}.sh`),
 );
 const TOOLS = ['bash', 'cat', 'date', 'dirname', 'grep', 'head', 'mkdir', 'mktemp', 'rm', 'sed', 'sleep', 'tail'];
 
-function bootstrap(m: Machine): { rc: number | null; out: string; jqOk?: string; log: string[] } {
+function bootstrap(
+  m: Machine,
+  host: { node?: string; docker?: boolean; brew?: boolean; photon?: boolean } = {},
+): { rc: number | null; out: string; started: boolean; jqOk?: string; log: string[] } {
   const { bin, log } = stubs(m);
   for (const tool of [...TOOLS, 'tr', 'whoami']) {
     const at = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
     fs.symlinkSync(at, path.join(bin, tool));
   }
-  fs.writeFileSync(path.join(bin, 'node'), '#!/bin/sh\n[ "$1" = --version ] && echo v22.23.4\nexit 0\n', {
+  const node = host.node ?? 'v22.23.4';
+  fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\n[ "$1" = --version ] && echo ${node}\nexit 0\n`, {
     mode: 0o755,
   });
   fs.writeFileSync(path.join(bin, 'pnpm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  if (host.docker !== false) fs.writeFileSync(path.join(bin, 'docker'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  if (host.brew) fs.writeFileSync(path.join(bin, 'brew'), `#!/bin/sh\necho "brew $*" >> '${log}'\n`, { mode: 0o755 });
   // nanoclaw.sh reads the RAM size with awk from /proc/meminfo, which a Mac lacks.
   fs.writeFileSync(path.join(bin, 'awk'), '#!/bin/sh\necho 8192\n', { mode: 0o755 });
   const repo = path.join(dir, 'repo');
@@ -219,11 +255,20 @@ function bootstrap(m: Machine): { rc: number | null; out: string; jqOk?: string;
     fs.copyFileSync(path.join(process.cwd(), f), path.join(repo, f));
   }
   const res = spawnSync('/bin/bash', [path.join(repo, 'nanoclaw.sh')], {
-    env: { PATH: bin, HOME: dir, NANOCLAW_NO_DIAGNOSTICS: '1' },
+    // An empty system dir, so the host's own Node never stands in for the stub.
+    env: {
+      PATH: bin,
+      HOME: dir,
+      NODE_SYSTEM_DIRS: path.join(dir, 'sys'),
+      NANOCLAW_NO_DIAGNOSTICS: '1',
+      ...(host.photon === false ? {} : { PHOTON_PROJECT_ID: 'pho_prj_test', PHOTON_API_KEY: 'pho_sk_test' }),
+    },
     encoding: 'utf8',
   });
-  const raw = fs.readFileSync(path.join(repo, 'logs', 'setup-steps', '01-bootstrap.log'), 'utf8');
-  return { rc: res.status, out: res.stdout, jqOk: /^JQ_OK: (\w+)$/m.exec(raw)?.[1], log: calls(log) };
+  const rawLog = path.join(repo, 'logs', 'setup-steps', '01-bootstrap.log');
+  const started = fs.existsSync(rawLog);
+  const raw = started ? fs.readFileSync(rawLog, 'utf8') : '';
+  return { rc: res.status, out: res.stdout, started, jqOk: /^JQ_OK: (\w+)$/m.exec(raw)?.[1], log: calls(log) };
 }
 
 // On a Google Cloud VM nanoclaw.sh asks at /dev/tty, which a test can't answer.
@@ -236,13 +281,17 @@ const onGce = ['product_name', 'sys_vendor'].some((f) => {
 });
 
 describe.skipIf(onGce)('bootstrap (nanoclaw.sh + setup.sh)', { timeout: 30_000 }, () => {
-  it('installs jq, with no note', () => {
+  // Linux asks the same y/N as Homebrew, showing the exact command; without a
+  // terminal to answer on that is a no, even with passwordless sudo.
+  it('shows the exact apt-get command and installs nothing without a yes', () => {
     const r = bootstrap({ pkg: 'apt-get', sudo: 'cached' });
     expect(r.rc).toBe(0);
-    expect(r.jqOk).toBe('true');
-    expect(r.log).toContain('apt-get install -y -qq jq');
-    expect(r.out).toContain('Basics ready');
-    expect(r.out).not.toContain("Couldn't install jq.");
+    expect(r.out).toContain('Setup can install jq with your package manager, by running:');
+    expect(r.out).toContain('sudo apt-get install -y -qq jq');
+    expect(r.out).toContain('Skipped. Setup goes on without jq.');
+    expect(r.jqOk).toBe('false');
+    expect(r.log).toEqual([]);
+    expect(r.out).toMatch(/Basics ready.*\n.*Couldn't install jq\./);
   });
 
   it('goes on with a note after "Basics ready" when it cannot install jq', () => {
@@ -260,6 +309,57 @@ describe.skipIf(onGce)('bootstrap (nanoclaw.sh + setup.sh)', { timeout: 30_000 }
     expect(r.log.filter((l) => /pacman/.test(l))).toEqual([]);
     expect(r.out).not.toContain('full system upgrade');
     expect(r.out).toMatch(/Basics ready.*\n.*Couldn't install jq\./);
+  });
+
+  // Node and Docker are prerequisites: setup never downloads and runs an
+  // installer script, so it stops before the bootstrap and says where to get them.
+  it('stops with where to get Docker when it is missing', () => {
+    const r = bootstrap({ pkg: 'apt-get', sudo: 'cached' }, { docker: false });
+    expect(r.rc).toBe(1);
+    expect(r.started).toBe(false);
+    expect(r.out).toContain('Setup needs these installed first:');
+    expect(r.out).toContain('https://docs.docker.com/get-docker/');
+    expect(r.out).not.toContain('Node.js');
+    expect(r.log).toEqual([]);
+  });
+
+  it('stops with where to get Node when the only one is below the minimum', () => {
+    const r = bootstrap({ pkg: 'apt-get', sudo: 'cached' }, { node: 'v22.20.0' });
+    expect(r.rc).toBe(1);
+    expect(r.started).toBe(false);
+    expect(r.out).toContain('Node.js (minimum 22.23.4 / 24.22.1 / 26.12.1): https://nodejs.org/en/download');
+    expect(r.out).not.toContain('docs.docker.com');
+    expect(r.log).toEqual([]);
+  });
+
+  // This template's channel is Photon, configured in .env: without it there is nothing to set up.
+  it('stops before anything runs when Photon is not configured', () => {
+    const r = bootstrap({ pkg: 'apt-get', sudo: 'cached' }, { photon: false });
+    expect(r.rc).toBe(1);
+    expect(r.started).toBe(false);
+    expect(r.out).toContain('Fill in .env first');
+    expect(r.out).toContain('docs/photon-setup.md');
+    expect(r.log).toEqual([]);
+  });
+
+  // Homebrew installs only after an explicit yes at a terminal; without one it is a no.
+  it('shows the brew command and installs nothing without a yes', () => {
+    const r = bootstrap({ os: 'Darwin' }, { docker: false, brew: true });
+    expect(r.rc).toBe(1);
+    expect(r.started).toBe(false);
+    expect(r.out).toContain('brew install --cask docker');
+    expect(r.out).toContain('brew install jq');
+    expect(r.out).toContain('Setup needs these installed first:');
+    expect(r.log.filter((l) => l.startsWith('brew install'))).toEqual([]);
+  });
+
+  // jq is optional: declining it alone lets setup go on, and brew still never runs.
+  it('asks about jq in the same brew question and goes on without it on a no', () => {
+    const r = bootstrap({ os: 'Darwin' }, { brew: true });
+    expect(r.out).toContain('brew install jq');
+    expect(r.out).toContain('Skipped. Setup goes on without jq.');
+    expect(r.out).not.toContain('Setup needs these installed first:');
+    expect(r.log.filter((l) => l.startsWith('brew install'))).toEqual([]);
   });
 
   it('names skills in the note only as examples when more skills run jq', () => {

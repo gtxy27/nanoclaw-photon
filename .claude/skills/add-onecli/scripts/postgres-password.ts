@@ -319,7 +319,7 @@ function carriesDefault(containers: Container[]): boolean {
 }
 
 /**
- * Before OneCLI's first start. The installer keeps an existing .env line, so a
+ * Before OneCLI's first start. Setup keeps an existing .env line, so a
  * new database starts with this password. An existing database volume already
  * has its password, so it is left to rotateDefaultPassword.
  */
@@ -331,7 +331,7 @@ export function seedPassword(paths = defaultPaths(), exec: Exec = realExec): boo
   try {
     volumes = exec('docker', ['volume', 'ls', '-q', '--filter', `label=com.docker.compose.project=${PROJECT}`]);
   } catch {
-    // no Docker yet: the installer stops on that itself
+    // no Docker yet: starting the gateway fails on that itself
   }
   if (volumes.split('\n').some((name) => name.endsWith('pgdata'))) return false;
   writeEnv(paths.envFile, withEnvLine(content, VAR, newPassword()));

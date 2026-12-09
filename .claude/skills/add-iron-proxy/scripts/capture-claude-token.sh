@@ -2,11 +2,13 @@
 set -euo pipefail
 
 output=${1:?output path required}
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+# A prerequisite: setup never downloads and runs an installer script.
 if ! command -v claude >/dev/null 2>&1; then
-  bash "$script_dir/install-claude.sh"
-  export PATH="$HOME/.local/bin:$PATH"
+  echo "Claude Code CLI not found (needed for subscription sign-in)." >&2
+  echo "Install it (https://code.claude.com/docs/en/setup) and re-run setup," >&2
+  echo "or choose another sign-in option." >&2
+  exit 1
 fi
 command -v script >/dev/null || { echo "script(1) is required for Claude subscription sign-in." >&2; exit 1; }
 

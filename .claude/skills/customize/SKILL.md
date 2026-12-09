@@ -11,7 +11,8 @@ This skill helps users add capabilities or modify behavior. Use AskUserQuestion 
 
 1. **Understand the request** — Ask clarifying questions.
 2. **Prefer a dedicated skill** — If a skill covers the request, invoke it instead of editing core by hand:
-   - Channels: `/add-telegram`, `/add-slack`, `/add-discord`, `/add-whatsapp`, `/add-signal`, `/add-imessage`, and the rest of the `/add-<channel>` family.
+   - Photon template: iMessage, SMS, Telegram, WhatsApp Business and Email already run through the preinstalled `photon` channel, configured in `.env` (`PHOTON_PLATFORMS`, `PHOTON_ALLOWED_USERS`; see `docs/photon-setup.md`), then `pnpm exec tsx scripts/photon-v2-setup.ts wire` and `bash setup/lib/restart.sh`. Don't run `/add-imessage`'s hosted backend or the Photon 1.0 `scripts/photon-setup.ts` for these.
+   - Other channels: `/add-slack`, `/add-discord`, `/add-whatsapp`, `/add-signal`, and the rest of the `/add-<channel>` family. These copy adapters from upstream's `channels` branch, so run them only when the user asks for a channel Photon doesn't cover.
    - Wiring channels to agents and isolation levels: `/manage-channels`.
    - Container directory access: `/manage-mounts`.
    - Agent providers (non-default): `/add-opencode`, `/add-codex`, `/add-ollama-provider`.
@@ -46,7 +47,7 @@ For ad-hoc DB queries, use `pnpm exec tsx scripts/q.ts <db> "<sql>"`.
 ### Adding a New Input Channel (e.g., Telegram, Slack, Email)
 
 Questions to ask:
-- Which channel? (Telegram, Slack, Discord, WhatsApp, Signal, email, etc.)
+- Which channel? (Telegram, Slack, Discord, WhatsApp, Signal, email, etc.) In the Photon template, iMessage, SMS, Telegram, WhatsApp Business and Email are already handled by the `photon` channel: edit `.env` (`PHOTON_PLATFORMS`, `PHOTON_ALLOWED_USERS`) instead of installing an adapter.
 - Should this channel reach an existing agent group or a new one?
 - What isolation level — share an agent group with other channels, or keep it separate?
 - Same trigger rules as other channels on that agent group, or different?

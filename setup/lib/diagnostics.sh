@@ -5,10 +5,12 @@
 #   source "$PROJECT_ROOT/setup/lib/diagnostics.sh"
 #   ph_event bootstrap_completed status=success platform=macos
 #
+# Off by default: nothing is sent, and no install id is created, unless
+# NANOCLAW_DIAGNOSTICS=1 (NANOCLAW_NO_DIAGNOSTICS=1 still turns it off).
 # All emits are fire-and-forget (background curl, 3s max timeout); they
-# never fail the caller. Honors NANOCLAW_NO_DIAGNOSTICS=1. The distinct_id
-# is persisted at data/install-id so the bash + node halves of setup use
-# the same id and events from one install join into a single funnel.
+# never fail the caller. The distinct_id is persisted at data/install-id so
+# the bash + node halves of setup use the same id and events from one
+# install join into a single funnel.
 
 NANOCLAW_PH_KEY='phc_fx1Hhx9ucz8GuaJC8LVZWO8u03yXZZJJ6ObS4yplnaP'
 NANOCLAW_PH_URL='https://us.i.posthog.com/capture/'
@@ -34,6 +36,7 @@ ph_install_id() {
 # `key=value` pairs merged into properties. Values are JSON-escaped for
 # quotes and backslashes; keep them short and alphanumeric-ish.
 ph_event() {
+  [ "${NANOCLAW_DIAGNOSTICS:-}" = "1" ] || return 0
   [ "${NANOCLAW_NO_DIAGNOSTICS:-}" = "1" ] && return 0
   local event=$1
   shift

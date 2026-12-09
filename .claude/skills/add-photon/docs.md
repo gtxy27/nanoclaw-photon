@@ -18,27 +18,62 @@ project:
 
 ## Identity and `platform_id` mapping
 
-- **Phone DMs (`imessage`, `sms`, `whatsapp_business`)**: normalized E.164
-  number (for example `+14155550100`). When the same owner texts over iMessage
-  and later over SMS, NanoClaw routes both into one DM conversation and replies
-  through whichever Space and Agent User (`receivedBy.id`) received the latest
-  turn. Sub-platform-prefixed targets (`sms:+14155550100`,
-  `imessage:+14155550100`) are also cached separately for explicit cold sends.
-- **Email DMs**: lowercase address (`you@example.com`). Outbound replies pass
-  the latest inbound `parentMessageId` so Photon threads mail headers
-  automatically.
+Direct messages are keyed `photon:<platform>:<handle>`, so the same phone number
+or address on two Photon platforms is two separate DM conversations, each with
+its own session, and a reply always goes out on the platform the message
+arrived on. `PHOTON_ALLOWED_USERS` stays a list of plain handles: each handle is
+granted the owner role once and wired on every enabled platform it can arrive
+on.
+
+- **Phone DMs**: `photon:imessage:+14155550100`, `photon:sms:+14155550100`,
+  `photon:whatsapp_business:+14155550100` (normalized E.164 number).
+- **Email DMs**: `photon:email:you@example.com` (lowercase address). Outbound
+  replies pass the latest inbound `parentMessageId` so Photon threads mail
+  headers automatically. The same address used as an Apple ID over iMessage is
+  `photon:imessage:you@example.com`.
 - **Telegram DMs**: `photon:telegram:<handle_or_id>` (`senderId` is
   `photon:telegram:<handle_or_id>`).
 - **Group Spaces**: `group:<pho_spc_...>`. Group wirings default to matching the
   agent's name (`\b{name}\b`).
 
+## Authorization
+
+- `PHOTON_ALLOWED_USERS` is required. `scripts/photon-v2-setup.ts verify` and
+  `wire` fail when it is empty, and the adapter logs
+  `PHOTON_ALLOWED_USERS IS EMPTY` on startup, because with no owner handle
+  wired every inbound message is dropped. A `*` entry is rejected: public DMs
+  are not supported.
+- Each owner handle is wired on every enabled platform it can arrive on. SMS
+  caller ID and email `From:` can be spoofed, so set `PHOTON_PLATFORMS` to the
+  channels you actually use.
+- Host approval cards to an owner go to that owner's `photon:<platform>:<handle>`
+  DM (the adapter's `openDM` prefers a platform the owner has already written
+  on, else the first enabled one), so a `/approve` reply resolves the card.
+  Startup repoints a stale `user_dms` row (from a bare-handle id) at that DM.
+- For a sender who is not wired to an agent (or does not pass the conversation's
+  unknown-sender policy) the adapter persists no route, sends no read receipt,
+  and downloads no attachment. The router still receives the text so it can
+  record the drop (`no_agent_wired` / `unknown_sender_strict`); the owner gets
+  no "New direct message" card for it. The route of the last 64 such
+  conversations is kept in memory only, and saved the first time the host
+  replies to one (for example after an admin wires it).
+- At most 8 attachments per message are downloaded for an authorized sender;
+  the rest are reported to the agent as skipped.
+
 ## Checkpointing and idempotency
 
-- The Socket.IO consumer saves the last processed `seq` cursor and recent
-  `message.id` ring buffer to `data/photon-v2-state.json` (mode `0600`).
+- The Socket.IO consumer saves the last processed `seq` cursor, the recent
+  `message.id` ring buffer, and the per-conversation Space cache to
+  `data/photon-v2-state.json` (mode `0600`, `version: 2`). A file written
+  before DM conversations were keyed per platform keeps its cursor and message
+  ids; its Space cache is dropped and rebuilt from the next inbound message.
 - Reconnects always subscribe from the persisted `cursor` (never `0`), and a
   handler failure closes the transport so Photon replays from the last committed
   checkpoint.
+- A subscribe refusal or `delivery_error` that Photon marks `fatal` and not
+  `retryable` (for example a retired API version) stops the stream until
+  NanoClaw is restarted instead of reconnecting forever; retryable refusals
+  reconnect after 15 s or the server's `retryAfterMs`, whichever is longer.
 - Outbound writes derive deterministic `Idempotency-Key` headers from
   NanoClaw's outbox `deliveryId` (`nanoclaw-send:<deliveryId>:<chunk>`,
   `nanoclaw-upload:<deliveryId>:<index>`, `nanoclaw-file:<deliveryId>:<index>`),

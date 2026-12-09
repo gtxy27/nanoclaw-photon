@@ -6,16 +6,23 @@
  *   pnpm exec tsx scripts/photon-v2-setup.ts verify
  *     Validates PHOTON_PROJECT_ID and PHOTON_API_KEY against Photon 2.0
  *     (Photon-Version: 2026-07-01), prints active channels/lines and shared
- *     iMessage opt-in state, and warns on legacy 1.0 PHOTON_PROJECT_SECRET.
+ *     iMessage opt-in state, warns on legacy 1.0 PHOTON_PROJECT_SECRET, and
+ *     fails when PHOTON_ALLOWED_USERS is empty.
  *
  *   pnpm exec tsx scripts/photon-v2-setup.ts wire [--allow +14155550100,...] [--folder main] [--agent-name NanoClaw]
  *     Idempotently wires PHOTON_ALLOWED_USERS (or --allow handles) into
- *     NanoClaw's central DB (data/v2.db) as owner DM conversations.
+ *     NanoClaw's central DB (data/v2.db) as owner DM conversations, one per
+ *     enabled Photon platform each handle can arrive on. Fails when no handle
+ *     is given.
  */
+import { existsSync, realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
 import '../src/channels/index.js';
 import {
   normalizePhotonOrigin,
   parseAllowedUsers,
+  parseConfiguredPlatforms,
   PHOTON_API_VERSION,
   wirePhotonAllowedUsers,
   type PhotonApiModule,
@@ -141,6 +148,22 @@ export async function verifyPhotonProject(opts: VerifyPhotonOptions): Promise<Ve
   };
 }
 
+/**
+ * PHOTON_ALLOWED_USERS is required: with no owner handle wired, NanoClaw drops
+ * every inbound Photon message. Throws on an empty list and on a `*` entry.
+ */
+export function requireAllowedUsers(raw: string | undefined): string[] {
+  const allowedUsers = parseAllowedUsers(raw);
+  if (allowedUsers.length === 0) {
+    throw new Error(
+      'PHOTON_ALLOWED_USERS is required but empty, so every inbound Photon message would be dropped. ' +
+        'Set it in .env to the handle(s) you will message the agent from — E.164 phone (+14155550100), ' +
+        'email (you@example.com), or telegram:<user_id>, comma-separated — then re-run this command.',
+    );
+  }
+  return allowedUsers;
+}
+
 function parseFlag(argv: string[], flag: string): string | undefined {
   const idx = argv.indexOf(flag);
   return idx >= 0 && idx + 1 < argv.length ? argv[idx + 1] : undefined;
@@ -154,6 +177,7 @@ async function main(): Promise<void> {
     'PHOTON_API_KEY',
     'PHOTON_PROJECT_SECRET',
     'PHOTON_API_ORIGIN',
+    'PHOTON_PLATFORMS',
     'PHOTON_ALLOWED_USERS',
   ]);
 
@@ -182,30 +206,32 @@ async function main(): Promise<void> {
         }
       }
     }
+    const allowedUsers = requireAllowedUsers(process.env.PHOTON_ALLOWED_USERS ?? env.PHOTON_ALLOWED_USERS);
+    console.log(`  Owner handles (PHOTON_ALLOWED_USERS): ${allowedUsers.join(', ')}`);
     return;
   }
 
   if (sub === 'wire') {
-    const rawAllow = parseFlag(argv, '--allow') ?? process.env.PHOTON_ALLOWED_USERS ?? env.PHOTON_ALLOWED_USERS ?? '';
-    const allowedUsers = parseAllowedUsers(rawAllow);
-    if (allowedUsers.length === 0) {
-      console.log('No concrete handles in PHOTON_ALLOWED_USERS — skipping pre-wiring.');
-      return;
-    }
+    const allowedUsers = requireAllowedUsers(
+      parseFlag(argv, '--allow') ?? process.env.PHOTON_ALLOWED_USERS ?? env.PHOTON_ALLOWED_USERS,
+    );
+    const platforms = parseConfiguredPlatforms(process.env.PHOTON_PLATFORMS ?? env.PHOTON_PLATFORMS);
     const folder = parseFlag(argv, '--folder');
     const agentName = parseFlag(argv, '--agent-name');
 
     const db = await initDb(CENTRAL_DB_PATH);
     try {
       await runMigrations(db);
-      const res = await wirePhotonAllowedUsers({ allowedUsers, agentGroupFolder: folder, agentName });
-      if (res && res.wiredPlatformIds.length > 0) {
-        console.log(
-          `Wired ${res.wiredPlatformIds.length} Photon DM handle(s) to agent group ${res.agentGroupId}: ${res.wiredPlatformIds.join(', ')}`,
+      const res = await wirePhotonAllowedUsers({ allowedUsers, platforms, agentGroupFolder: folder, agentName });
+      if (!res || res.wiredPlatformIds.length === 0) {
+        throw new Error(
+          `No Photon DM conversation wired: none of ${allowedUsers.join(', ')} can arrive on the enabled ` +
+            `PHOTON_PLATFORMS (${[...platforms].join(', ')}).`,
         );
-      } else {
-        console.log('Wildcard PHOTON_ALLOWED_USERS=* set — no static DM rows pre-created.');
       }
+      console.log(
+        `Wired ${res.wiredPlatformIds.length} Photon DM conversation(s) to agent group ${res.agentGroupId}: ${res.wiredPlatformIds.join(', ')}`,
+      );
     } finally {
       await closeDb();
     }
@@ -215,7 +241,11 @@ async function main(): Promise<void> {
   throw new Error(`Unknown subcommand "${sub}" (expected "verify" or "wire")`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;

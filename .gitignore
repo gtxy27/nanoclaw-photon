@@ -28,6 +28,10 @@ groups
 *.keys.json
 .env
 .env*
+!.env.example
+
+# Photon CLI project link (created by `photon link`)
+.photon/
 
 # Temp files
 .tmp-*

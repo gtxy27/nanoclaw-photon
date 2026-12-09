@@ -2,16 +2,20 @@
  * Step: onecli — Install + configure the OneCLI gateway and CLI.
  *
  * Two modes:
- *   (default) run the OneCLI installer, configure api-host, write .env.
- *   --reuse   skip the installer; reuse the onecli instance already running
+ *   (default) start the pinned OneCLI gateway stack, install the pinned CLI,
+ *             configure api-host, write .env. Nothing is piped into a shell:
+ *             the images are pinned by digest and the CLI archive is checked
+ *             against its pinned SHA-256.
+ *   --reuse   skip the install; reuse the onecli instance already running
  *             on the host. Required for users who have other apps bound to
- *             an existing gateway, since re-running the installer rebinds
- *             the listener and breaks those consumers.
+ *             an existing gateway, since reinstalling rebinds the listener
+ *             and breaks those consumers.
  *
  * Emits ONECLI_URL and polls /health so downstream steps (auth, service)
  * get a ready gateway.
  */
 import { execFileSync, execSync } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import net from 'net';
 import os from 'os';
@@ -19,8 +23,9 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 import { log } from '../../../../src/log.js';
+import { isWSL } from '../../../../setup/platform.js';
 import { emitStatus } from '../../../../setup/status.js';
-import { REFUSED_HINT, rotateDefaultPassword, seedPassword } from './postgres-password.js';
+import { defaultPaths, envValue, REFUSED_HINT, rotateDefaultPassword, seedPassword } from './postgres-password.js';
 import { login } from './secret-input.js';
 
 const LOCAL_BIN = path.join(os.homedir(), '.local', 'bin');
@@ -31,9 +36,9 @@ function childEnv(): NodeJS.ProcessEnv {
   return { ...process.env, PATH: parts.join(path.delimiter) };
 }
 
-function onecliVersion(): string | null {
+function onecliVersion(exec: typeof execFileSync = execFileSync): string | null {
   try {
-    return execFileSync('onecli', ['version'], {
+    return exec('onecli', ['version'], {
       encoding: 'utf-8',
       env: childEnv(),
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -41,6 +46,20 @@ function onecliVersion(): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Point a freshly installed CLI at `url`, then confirm it runs. The order
+ * matters: until api-host is set, `onecli version` asks OneCLI's cloud API
+ * (api.onecli.sh) for its server version.
+ */
+export function configureCli(url: string, exec: typeof execFileSync = execFileSync): boolean {
+  try {
+    exec('onecli', ['config', 'set', 'api-host', url], { stdio: 'ignore', env: childEnv() });
+  } catch (err) {
+    log.warn('onecli config set api-host failed', { err });
+  }
+  return !!onecliVersion(exec);
 }
 
 /**
@@ -160,14 +179,17 @@ function writeEnvOnecliUrl(url: string): void {
 // docs/onecli-upgrades.md during /update-nanoclaw. The pin lives in
 // versions.json ("onecli-gateway") so that flow can diff it across updates and
 // route the agent to the doc; bump it there deliberately on a new release.
-const pins = JSON.parse(
-  fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'versions.json'), 'utf8'),
-) as Record<string, string>;
+const SKILL_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const pins = JSON.parse(fs.readFileSync(path.join(SKILL_DIR, 'versions.json'), 'utf8')) as Record<string, string>;
 const ONECLI_GATEWAY_VERSION = pins['onecli-gateway'];
 // The CLI binary follows the same convention: installed at its pin
-// ("onecli-cli" in versions.json), never at whatever "latest" means today.
+// ("onecli-cli" in versions.json), never at whatever "latest" means today,
+// and only when the download matches its pinned "onecli-cli-sha256-<os>-<arch>".
 const ONECLI_CLI_VERSION = pins['onecli-cli'];
 const ONECLI_CLI_REPO = 'onecli/onecli-cli';
+// The gateway stack setup starts: both images pinned by digest, the onecli
+// one at ONECLI_GATEWAY_VERSION.
+const GATEWAY_COMPOSE = path.join(SKILL_DIR, 'assets', 'docker-compose.yml');
 
 // Remove containers in the "onecli" compose project whose service name isn't
 // in the v2 set. Pre-v2 OneCLI used service "app" (container onecli-app-1);
@@ -213,67 +235,95 @@ export function withLinuxHostGateway(compose: string, platform = process.platfor
   return compose.replace(marker, `${marker}    extra_hosts:\n      - "host.docker.internal:host-gateway"\n`);
 }
 
-function ensureLocalGatewayHostAccess(): void {
-  if (process.platform !== 'linux') return;
-  const composeFile = path.join(os.homedir(), '.onecli', 'docker-compose.yml');
-  const current = fs.readFileSync(composeFile, 'utf8');
-  const next = withLinuxHostGateway(current);
-  if (next === current) return;
-  fs.writeFileSync(composeFile, next);
-  execFileSync('docker', ['compose', '-f', composeFile, 'up', '-d', 'onecli'], {
-    cwd: path.dirname(composeFile),
-    stdio: 'ignore',
-  });
+/**
+ * The host address the gateway ports publish on, chosen as OneCLI's installer
+ * chooses it: Docker Desktop and WSL route loopback into their VM, and
+ * bare-metal Linux uses the docker0 bridge address, which agent containers
+ * can reach. Never 0.0.0.0. Null when it cannot be told.
+ */
+function detectBindHost(): string | null {
+  if (process.platform === 'darwin' || isWSL()) return '127.0.0.1';
+  try {
+    const out = execFileSync('ip', ['-4', 'addr', 'show', 'docker0'], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return /inet (\d+\.\d+\.\d+\.\d+)\//.exec(out)?.[1] ?? null;
+  } catch {
+    return null;
+  }
 }
 
-function installOnecli(): { stdout: string; ok: boolean } {
-  let stdout = '';
+/**
+ * Starts the pinned gateway stack and returns its URL. These are the steps
+ * OneCLI's installer (onecli.sh/install) runs for a 1.x gateway, done here so
+ * that setup downloads no script and runs only the images named in
+ * assets/docker-compose.yml.
+ */
+function startGateway(): string {
+  const { envFile, composeFile } = defaultPaths();
+  const dir = path.dirname(composeFile);
+  const saved = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '';
+  // What compose will use: the shell first, then ~/.onecli/.env.
+  const setting = (name: string): string | undefined => process.env[name]?.trim() || envValue(saved, name);
+  const bindHost = setting('ONECLI_BIND_HOST') || detectBindHost();
+  if (!bindHost) {
+    throw new Error(
+      'Could not determine a bind address for OneCLI. Set ONECLI_BIND_HOST to the Docker bridge address and run setup again.',
+    );
+  }
 
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(composeFile, withLinuxHostGateway(fs.readFileSync(GATEWAY_COMPOSE, 'utf8')));
+  // ~/.onecli/.env is the record: a later bare `docker compose up` must reproduce this install.
+  writeEnvVar('ONECLI_VERSION', ONECLI_GATEWAY_VERSION, envFile);
+  writeEnvVar('ONECLI_BIND_HOST', bindHost, envFile);
+  for (const name of ['ONECLI_APP_PORT', 'ONECLI_GATEWAY_PORT']) {
+    const exported = process.env[name]?.trim();
+    if (exported && !envValue(saved, name)) writeEnvVar(name, exported, envFile);
+  }
+  fs.chmodSync(envFile, 0o600);
+
+  const docker = (args: string[]): string =>
+    execFileSync('docker', args, { cwd: dir, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const compose = ['compose', '-p', 'onecli', '-f', composeFile];
+  // Containers from an earlier stack still hold the ports; retire them first.
+  if (docker(['ps', '-aq', '--filter', 'label=com.docker.compose.project=onecli']).trim()) {
+    docker([...compose, 'down', '--remove-orphans']);
+  }
+  docker([...compose, 'pull']);
+  docker([...compose, 'up', '-d', '--wait']);
+  return `http://${bindHost}:${setting('ONECLI_APP_PORT') || '10254'}`;
+}
+
+/** Installs the gateway and the CLI. Returns the gateway URL, or null once it has logged why it failed. */
+function installOnecli(): string | null {
   const cleanup = removeLegacyOnecliContainers();
-  if (cleanup) stdout += cleanup + '\n';
-  // The installer and the compose calls below must use the password in ~/.onecli/.env; an exported one wins in compose.
+  if (cleanup) log.info(cleanup);
+  // The compose calls below must use the password in ~/.onecli/.env; an exported one wins in compose.
   delete process.env.POSTGRES_PASSWORD;
   try {
     if (seedPassword()) log.info('Generated a OneCLI database password in ~/.onecli/.env');
   } catch (err) {
     log.error('Could not write the OneCLI database password', { err });
-    return { stdout, ok: false };
+    return null;
   }
 
-  // Gateway install (docker-compose based, no rate-limit concerns).
-  // Pipe into the system shell by absolute path. `sh` resolved through PATH can
-  // be a foreign shell (exe.dev images ship /exe.dev/bin/sh first on PATH; its
-  // builtin lsof always exits 0, so the installer's port probe reports every
-  // port as busy and the install fails with "Port 5432 is already in use").
-  // The script runs in a shell, so fetch it over HTTPS only: a scheme-less URL
-  // makes curl use plain HTTP, and --proto-redir blocks a redirect downgrade.
-  const gw = runInstall(
-    `export ONECLI_VERSION=${ONECLI_GATEWAY_VERSION} && curl --proto '=https' --proto-redir '=https' -fsSL https://onecli.sh/install | /bin/sh`,
-  );
-  stdout += gw.stdout;
-  if (!gw.ok) {
-    log.error('OneCLI gateway install failed', { stderr: gw.stderr });
-    return { stdout: stdout + (gw.stderr ?? ''), ok: false };
-  }
+  let url: string;
   try {
-    const gatewayUrl = extractUrlFromOutput(gw.stdout);
-    if (!gatewayUrl) throw new Error('OneCLI installer did not report its URL');
-    const onecliEnv = path.join(os.homedir(), '.onecli', '.env');
-    writeEnvVar('ONECLI_VERSION', ONECLI_GATEWAY_VERSION, onecliEnv);
-    writeEnvVar('ONECLI_BIND_HOST', new URL(gatewayUrl).hostname, onecliEnv);
-    ensureLocalGatewayHostAccess();
+    url = startGateway();
   } catch (err) {
-    log.error('OneCLI gateway host mapping failed', { err });
-    return { stdout, ok: false };
+    log.error('OneCLI gateway install failed', { err });
+    return null;
   }
 
   const cli = installOnecliCliDirect();
-  stdout += cli.stdout;
   if (!cli.ok) {
-    log.error('OneCLI CLI install failed');
-    return { stdout, ok: false };
+    log.error('OneCLI CLI install failed', { output: cli.stdout });
+    return null;
   }
-  return { stdout, ok: true };
+  log.info('Installed the OneCLI CLI', { output: cli.stdout });
+  return url;
 }
 
 /**
@@ -312,27 +362,19 @@ function postgresFailed(error: string): never {
   process.exit(1);
 }
 
-function runInstall(cmd: string): {
-  stdout: string;
-  stderr?: string;
-  ok: boolean;
-} {
-  try {
-    const stdout = execSync(cmd, {
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    return { stdout, ok: true };
-  } catch (err) {
-    const e = err as { stdout?: string; stderr?: string };
-    return { stdout: e.stdout ?? '', stderr: e.stderr, ok: false };
+/** Throws unless `file` is byte for byte the pinned download. */
+export function verifySha256(file: string, expected: string): void {
+  const actual = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  if (actual !== expected) {
+    throw new Error(`SHA-256 mismatch for ${path.basename(file)}: expected ${expected}, got ${actual}`);
   }
 }
 
 /**
  * Install the OneCLI CLI at the sanctioned pin by downloading the release
- * archive straight from GitHub. Deliberately no "latest" resolution — the
- * upstream installer script always chases the newest release, which would
+ * archive straight from GitHub and checking it against the pinned SHA-256
+ * before anything in it is unpacked. Deliberately no "latest" resolution —
+ * the upstream installer script always chases the newest release, which would
  * drift from the pin. PATH setup is not lost by skipping it:
  * ensureShellProfilePath() in run() covers it.
  */
@@ -352,6 +394,11 @@ function installOnecliCliDirect(): { stdout: string; ok: boolean } {
     append(`Unsupported arch: ${process.arch}`);
     return { stdout: lines.join('\n'), ok: false };
   }
+  const sha256 = pins[`onecli-cli-sha256-${osName}-${arch}`];
+  if (!sha256) {
+    append(`No pinned SHA-256 for the ${osName}/${arch} CLI in versions.json`);
+    return { stdout: lines.join('\n'), ok: false };
+  }
 
   const version = ONECLI_CLI_VERSION;
   const archive = `onecli_${version}_${osName}_${arch}.tar.gz`;
@@ -364,6 +411,8 @@ function installOnecliCliDirect(): { stdout: string; ok: boolean } {
     execSync(`curl -fsSL -o ${JSON.stringify(archivePath)} ${JSON.stringify(url)}`, {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    verifySha256(archivePath, sha256);
+    append(`SHA-256 matches the pinned ${sha256}.`);
     execSync(`tar -xzf ${JSON.stringify(archivePath)} -C ${JSON.stringify(tmpDir)}`, {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -475,23 +524,17 @@ export async function run(args: string[]): Promise<void> {
     // record the URL in .env. No local gateway is started.
     log.info('Installing OneCLI CLI for remote gateway', { remoteUrl });
     const res = installOnecliCliDirect();
-    if (!res.ok || !onecliVersion()) {
+    if (res.ok) log.info('Installed the OneCLI CLI', { output: res.stdout });
+    else log.error('OneCLI CLI install failed', { output: res.stdout });
+    if (!res.ok || !configureCli(remoteUrl)) {
       emitStatus('ONECLI', {
         INSTALLED: false,
         STATUS: 'failed',
         ERROR: 'cli_install_failed',
-        HINT: 'CLI binary install failed. Make sure curl is installed and ~/.local/bin is writable.',
+        HINT: 'CLI binary install failed. Make sure curl is installed and ~/.local/bin is writable; logs/setup.log has the reason.',
         LOG: 'logs/setup.log',
       });
       process.exit(1);
-    }
-    try {
-      execFileSync('onecli', ['config', 'set', 'api-host', remoteUrl], {
-        stdio: 'ignore',
-        env: childEnv(),
-      });
-    } catch (err) {
-      log.warn('onecli config set api-host failed', { err });
     }
     writeEnvOnecliUrl(remoteUrl);
     log.info('Wrote ONECLI_URL to .env', { url: remoteUrl });
@@ -575,17 +618,18 @@ export async function run(args: string[]): Promise<void> {
   }
 
   log.info('Installing OneCLI gateway and CLI');
-  const res = installOnecli();
-  if (!res.ok) {
+  const url = installOnecli();
+  if (!url) {
     emitStatus('ONECLI', {
       INSTALLED: false,
       STATUS: 'failed',
       ERROR: 'install_failed',
+      HINT: 'See logs/setup.log for the reason. The gateway needs Docker with Compose running.',
       LOG: 'logs/setup.log',
     });
     process.exit(1);
   }
-  if (!onecliVersion()) {
+  if (!configureCli(url)) {
     emitStatus('ONECLI', {
       INSTALLED: false,
       STATUS: 'failed',
@@ -598,27 +642,6 @@ export async function run(args: string[]): Promise<void> {
 
   const pg = securePostgres();
   if (pg.error) postgresFailed(pg.error);
-
-  const url = extractUrlFromOutput(res.stdout);
-  if (!url) {
-    emitStatus('ONECLI', {
-      INSTALLED: true,
-      STATUS: 'failed',
-      ERROR: 'could_not_resolve_api_host',
-      HINT: 'Inspect logs/setup.log for the install output.',
-      LOG: 'logs/setup.log',
-    });
-    process.exit(1);
-  }
-
-  try {
-    execFileSync('onecli', ['config', 'set', 'api-host', url], {
-      stdio: 'ignore',
-      env: childEnv(),
-    });
-  } catch (err) {
-    log.warn('onecli config set api-host failed', { err });
-  }
 
   writeEnvOnecliUrl(url);
   log.info('Wrote ONECLI_URL to .env', { url });

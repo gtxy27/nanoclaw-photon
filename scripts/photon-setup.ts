@@ -2,6 +2,11 @@
 /**
  * Photon iMessage setup wizard — frictionless first-time onboarding.
  *
+ * PHOTON TEMPLATE: this is the legacy Photon 1.0 wizard and its command line
+ * refuses to run here (see `refuseLegacyPhoton`). This template's channel is
+ * the preinstalled Photon 2.0 `photon` adapter, configured in `.env` and
+ * checked with `scripts/photon-v2-setup.ts` (docs/photon-setup.md).
+ *
  * Runs Photon's OAuth device-login flow, then provisions everything the
  * `photon` channel needs. One step stays manual by necessity: the delivery
  * plane only routes numbers whose user row carries `meta.opt_in`, and that flag
@@ -998,14 +1003,19 @@ export async function main(argv: string[], fetchFn: FetchFn = fetch, deps: Setup
   return runSetup(args, fetchFn, deps);
 }
 
-// Only run when invoked directly (not when imported by tests).
-const invokedDirectly = process.argv[1] && /photon-setup\.ts$/.test(process.argv[1]);
-if (invokedDirectly) {
-  main(process.argv.slice(2)).then(
-    (code) => process.exit(code),
-    (err) => {
-      console.error(err instanceof Error ? err.message : err);
-      process.exit(1);
-    },
-  );
+/** Photon template: Photon 1.0 provisioning would write a second, legacy channel config. */
+export const LEGACY_PHOTON_REFUSAL =
+  'scripts/photon-setup.ts is the legacy Photon 1.0 wizard and does not run in this template. ' +
+  "This template's messaging channel is the preinstalled Photon 2.0 `photon` channel: fill in .env " +
+  '(PHOTON_PROJECT_ID, PHOTON_API_KEY, PHOTON_ALLOWED_USERS; see docs/photon-setup.md), then run ' +
+  '`pnpm exec tsx scripts/photon-v2-setup.ts verify`.';
+
+export function refuseLegacyPhoton(): number {
+  console.error(LEGACY_PHOTON_REFUSAL);
+  return 1;
 }
+
+// Only run when invoked directly (not when imported by tests). The command
+// line refuses: see refuseLegacyPhoton.
+const invokedDirectly = process.argv[1] && /photon-setup\.ts$/.test(process.argv[1]);
+if (invokedDirectly) process.exit(refuseLegacyPhoton());

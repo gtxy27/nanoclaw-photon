@@ -95,12 +95,36 @@ for arg in "$@"; do
   fi
 done
 
+# ─── Photon first ──────────────────────────────────────────────────────
+# This template's channel is the preinstalled Photon 2.0 adapter, configured
+# in .env. Without its credentials there is nothing to connect, so stop here
+# rather than install anything or offer upstream's channel picker.
+photon_env_value() {
+  local key="$1" value
+  value="${!key:-}"
+  if [ -z "$value" ] && [ -f "$PROJECT_ROOT/.env" ]; then
+    value="$(grep -E "^[[:space:]]*${key}=" "$PROJECT_ROOT/.env" | tail -n 1 | cut -d= -f2- || true)"
+    value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+  fi
+  value="${value//[[:space:]]/}"
+  printf '%s' "$value"
+}
+if [ -z "$(photon_env_value PHOTON_PROJECT_ID)" ] || [ -z "$(photon_env_value PHOTON_API_KEY)" ]; then
+  echo ""
+  echo "  Fill in .env first: PHOTON_PROJECT_ID and PHOTON_API_KEY are not set."
+  echo "  Follow docs/photon-setup.md (cp .env.example .env, add your Photon project values),"
+  echo "  then re-run: bash nanoclaw.sh"
+  echo ""
+  exit 1
+fi
+
 LOGS_DIR="$PROJECT_ROOT/logs"
 STEPS_DIR="$LOGS_DIR/setup-steps"
 PROGRESS_LOG="$LOGS_DIR/setup.log"
 
-# Diagnostics: persisted install-id + fire-and-forget emit. Sourced early
-# so `setup_launched` covers dropoff before bootstrap even starts.
+# Diagnostics: off unless NANOCLAW_DIAGNOSTICS=1 (opt-in). When on, a
+# persisted install-id + fire-and-forget emit; sourced early so
+# `setup_launched` covers dropoff before bootstrap even starts.
 # shellcheck source=setup/lib/diagnostics.sh
 source "$PROJECT_ROOT/setup/lib/diagnostics.sh"
 ph_event setup_launched \
@@ -315,74 +339,131 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(id -u)" -eq 0 ]; then
       printf '  %s\n' "$(dim '3. Enable passwordless sudo:    echo "nanoclaw ALL=(ALL) NOPASSWD:ALL" | tee /etc/sudoers.d/nanoclaw')"
       printf '  %s\n' "$(dim '4. Log out:                     exit')"
       printf '  %s\n' "$(dim '5. Log back in as the new user: ssh nanoclaw@your-server')"
-      printf '  %s\n' "$(dim '6. Clone the repo:              git clone https://github.com/nanocoai/nanoclaw.git && cd nanoclaw')"
+      printf '  %s\n' "$(dim '6. Bring this checkout along:   clone your copy of this repo again (or copy this folder), then cd into it')"
       printf '  %s\n\n' "$(dim '7. Re-run setup:               bash nanoclaw.sh')"
       exit 1
       ;;
   esac
 fi
 
-# ─── pre-flight: Homebrew on macOS ─────────────────────────────────────
-# setup/install-node.sh and setup/install-docker.sh both require `brew` on
-# macOS. On a factory Mac there's no brew, and those helpers would fail
-# later inside the bootstrap spinner with a cryptic error. Prompt here,
-# before the spinner starts, so the user knows what's about to happen and
-# brew's own interactive sudo/CLT prompts stay readable.
-if [ "$(uname -s)" = "Darwin" ] && ! command -v brew >/dev/null 2>&1; then
-  printf '  %s\n' \
-    "$(dim "Homebrew isn't installed. NanoClaw uses it to install Node and Docker on your Mac.")"
-  printf '  %s\n\n' \
-    "$(dim "This also installs Apple's Command Line Tools, which can take 5-10 minutes.")"
-  read -r -p "  $(bold 'Install Homebrew now?') [Y/n] " BREW_ANS </dev/tty
+# ─── pre-flight: Node and Docker ───────────────────────────────────────
+# Setup never downloads and runs an installer script. On a Mac with Homebrew
+# it offers to install Node and Docker through brew (setup/install-node.sh,
+# setup/install-docker.sh) and runs nothing without a yes; everywhere else
+# both are prerequisites. Checked here, before the spinner starts, so the
+# question and what to install stay readable.
+# shellcheck source=setup/lib/node-version.sh
+source "$PROJECT_ROOT/setup/lib/node-version.sh"
 
-  case "${BREW_ANS:-Y}" in
-    [Yy]*|'')
-      printf '\n'
-      # Official installer. Runs interactively, triggers xcode-select --install
-      # for Command Line Tools, and prompts for the user's password for sudo.
-      # `|| true` so a user-cancelled install doesn't kill us via `set -e`;
-      # the PATH check below is the real gate.
-      /bin/bash -c \
-        "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
-        || true
+# A Node that is missing or too old. One node_use_patched finds off PATH is
+# used as it is, and one that cannot start is setup.sh's to explain.
+node_needs_install() {
+  (node_use_patched) && return 1
+  ! command -v node >/dev/null 2>&1 || node --version >/dev/null 2>&1
+}
 
-      # Put brew on PATH for this session (the installer writes to
-      # .zprofile/.bash_profile for future shells, but not this one).
-      if [ -x /opt/homebrew/bin/brew ]; then
-        eval "$(/opt/homebrew/bin/brew shellenv)"
-      elif [ -x /usr/local/bin/brew ]; then
-        eval "$(/usr/local/bin/brew shellenv)"
-      fi
+MISSING_NODE=false
+MISSING_DOCKER=false
+HAS_BREW=false
+node_needs_install && MISSING_NODE=true
+command -v docker >/dev/null 2>&1 || MISSING_DOCKER=true
+[ "$(uname -s)" = "Darwin" ] && command -v brew >/dev/null 2>&1 && HAS_BREW=true
+# Only skills need jq, so a missing jq is asked about but never blocks setup.
+# JQ_INSTALL is the exact command setup would run for it, shown before asking.
+# shellcheck source=setup/lib/jq.sh
+source "$PROJECT_ROOT/setup/lib/jq.sh"
+JQ_INSTALL=""
+if [ "$HAS_BREW" = true ]; then
+  command -v jq >/dev/null 2>&1 || JQ_INSTALL="brew install jq"
+# A never-synced Arch is asked about its full system upgrade below instead.
+elif [ "$(uname -s)" = "Linux" ] && ! jq_needs_pacman_upgrade; then
+  JQ_INSTALL=$(jq_install_command)
+  if [ -n "$JQ_INSTALL" ] && [ "$(id -u)" != "0" ]; then
+    if command -v sudo >/dev/null 2>&1; then JQ_INSTALL="sudo $JQ_INSTALL"; else JQ_INSTALL=""; fi
+  fi
+fi
+MISSING_JQ=false
+[ -n "$JQ_INSTALL" ] && MISSING_JQ=true
 
-      if ! command -v brew >/dev/null 2>&1; then
-        printf '\n  %s %s\n' "$(red '✗')" "Homebrew install didn't complete."
-        printf '  %s\n\n' \
-          "$(dim 'Install manually from https://brew.sh and re-run: bash nanoclaw.sh')"
-        exit 1
-      fi
+if [ "$HAS_BREW" = false ] && { [ "$MISSING_NODE" = true ] || [ "$MISSING_DOCKER" = true ]; }; then
+  printf '  %s %s\n' "$(red '✗')" "Setup needs these installed first:"
+  if [ "$MISSING_NODE" = true ]; then
+    printf '  %s\n' "$(dim "· Node.js (minimum ${NODE_MINIMUMS// / / }): https://nodejs.org/en/download")"
+  fi
+  if [ "$MISSING_DOCKER" = true ]; then
+    printf '  %s\n' "$(dim '· Docker (Docker Desktop, or Docker Engine on Linux): https://docs.docker.com/get-docker/')"
+  fi
+  if [ "$(uname -s)" = "Darwin" ]; then
+    printf '  %s\n' "$(dim 'Or install Homebrew (https://brew.sh); setup then offers to install them with brew.')"
+  fi
+  printf '\n  %s\n\n' "$(dim 'Then re-run: bash nanoclaw.sh')"
+  write_abort_entry prerequisites missing
+  exit 1
+fi
+
+# Show exactly what setup would run (Homebrew on a Mac, the distro's package
+# manager for jq on Linux) and ask first. Anything but an explicit yes,
+# including no terminal to ask on, is a no: a missing Node or Docker stops
+# with the same guidance as above, a missing jq alone lets setup go on without
+# it. setup/install-node.sh, setup/install-docker.sh and setup/lib/jq.sh only
+# install anything when NANOCLAW_PREREQ_INSTALL_OK=1 says this was answered yes.
+# On Linux only jq can get here: a missing Node or Docker stopped above.
+if [ "$MISSING_NODE" = true ] || [ "$MISSING_DOCKER" = true ] || [ "$MISSING_JQ" = true ]; then
+  if [ "$HAS_BREW" = true ]; then
+    PREREQ_VIA=brew
+    printf '  %s\n' "Setup can install what's missing with Homebrew (https://brew.sh), by running:"
+  else
+    PREREQ_VIA=jq
+    printf '  %s\n' "Setup can install jq with your package manager, by running:"
+  fi
+  [ "$MISSING_NODE" = true ] && printf '  %s\n' "$(bold '  brew install node@22')"
+  [ "$MISSING_DOCKER" = true ] && printf '  %s\n' "$(bold '  brew install --cask docker')"
+  [ "$MISSING_JQ" = true ] && printf '  %s\n' "$(bold "  $JQ_INSTALL")$(dim '   (optional: many skills need it)')"
+  case "$JQ_INSTALL" in
+    *apt-get*) printf '  %s\n' "$(dim '  (if apt-get cannot find jq, it runs apt-get update -qq once and retries)')" ;;
+  esac
+  BREW_ANS=""
+  if [ -t 0 ] && { exec 3</dev/tty; } 2>/dev/null; then
+    read -r -p "  $(bold 'Run these now?') [y/N] " BREW_ANS <&3 || BREW_ANS=""
+    exec 3<&-
+  fi
+  case "$BREW_ANS" in
+    [Yy] | [Yy][Ee][Ss])
+      ph_event "setup_${PREREQ_VIA}_install_accepted"
+      export NANOCLAW_PREREQ_INSTALL_OK=1
       printf '\n'
       ;;
     *)
-      printf '\n  %s\n\n' \
-        "$(dim 'NanoClaw needs Homebrew. Install it from https://brew.sh and re-run.')"
-      exit 1
+      ph_event "setup_${PREREQ_VIA}_install_declined"
+      unset NANOCLAW_PREREQ_INSTALL_OK
+      if [ "$MISSING_NODE" = false ] && [ "$MISSING_DOCKER" = false ]; then
+        printf '\n  %s\n\n' "$(dim 'Skipped. Setup goes on without jq.')"
+        write_user_input "${PREREQ_VIA}_install" no
+      else
+        printf '\n  %s %s\n' "$(red '✗')" "Setup needs these installed first:"
+        if [ "$MISSING_NODE" = true ]; then
+          printf '  %s\n' "$(dim "· Node.js (minimum ${NODE_MINIMUMS// / / }): https://nodejs.org/en/download")"
+        fi
+        if [ "$MISSING_DOCKER" = true ]; then
+          printf '  %s\n' "$(dim '· Docker Desktop: https://docs.docker.com/get-docker/')"
+        fi
+        printf '\n  %s\n\n' "$(dim 'Then re-run: bash nanoclaw.sh')"
+        write_abort_entry prerequisites declined
+        exit 1
+      fi
       ;;
   esac
 fi
 
 # ─── pre-flight: sudo password on Linux ────────────────────────────────
-# The Node installer calls sudo behind the bootstrap spinner, where its
-# password prompt can't be seen. Ask here instead; setup:auto asks for Docker
-# before its own step. Root, passwordless sudo and non-terminal runs skip it.
+# After a yes above, the bootstrap installs jq with sudo behind its spinner,
+# where a password prompt can't be seen. Ask here instead; setup:auto asks for
+# Docker before its own step. Root, passwordless sudo and non-terminal runs skip it.
 # A never-synced Arch is asked first whether jq may cost a full system upgrade.
 # shellcheck source=setup/lib/sudo-preflight.sh
 source "$PROJECT_ROOT/setup/lib/sudo-preflight.sh"
 pacman_upgrade_preflight
-if ! sudo_preflight; then
-  ph_event setup_sudo_aborted
-  write_abort_entry sudo-preflight sudo-refused
-  exit 1
-fi
+sudo_preflight
 
 # ─── first step: install the basics (Node + pnpm + native modules) ─────
 
@@ -448,9 +529,9 @@ fi
 # wipe it.
 export NANOCLAW_BOOTSTRAPPED=1
 
-# setup.sh may have just installed Node/npm/pnpm under ~/.local/bin via
-# uvx-nodeenv. Its PATH mutation doesn't propagate back to this parent shell,
-# so make that standard user bin directory discoverable before probing npm.
+# setup.sh may have just installed pnpm under ~/.local/bin (corepack's shim,
+# or npm's --prefix fallback). Its PATH mutation doesn't propagate back to
+# this parent shell, so make that directory discoverable before probing npm.
 # Keep an existing PATH entry in place rather than adding duplicates. Appended,
 # so node_use_patched below decides which node leads.
 case ":$PATH:" in

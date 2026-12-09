@@ -90,9 +90,15 @@ describe('the shell reader stays in step', () => {
     expect(pullSh).toContain('HOST_PLATFORM="linux/${HOST_ARCH}"');
   });
 
-  it('asks release-image.sh, as readAgentImagePin does, before the versions.json pin', () => {
-    const listed = pullSh.indexOf('release-image.sh" --fetch');
-    expect(listed).toBeGreaterThan(-1);
-    expect(listed).toBeLessThan(pullSh.indexOf('REF="$(read_version_pin agent-image)"'));
+  // Upstream's release -> image list names NanoClaw's private registry, whose
+  // pull sends setup through portal sign-in. This template reads neither it nor
+  // the remote that carries it: env, then .env, then the versions.json pin.
+  it('never consults the upstream release-image list, in either reader', () => {
+    const registryState = fs.readFileSync(path.join(here, 'registry-state.ts'), 'utf-8');
+    for (const text of [pullSh, registryState]) {
+      expect(text).not.toContain('release-image.sh');
+      expect(text).not.toContain('agent-images.json');
+    }
+    expect(fs.existsSync(path.join(here, '..', '..', 'container', 'release-image.sh'))).toBe(false);
   });
 });

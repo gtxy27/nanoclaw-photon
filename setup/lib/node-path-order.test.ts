@@ -389,7 +389,7 @@ describe('nanoclaw.sh hand-off', () => {
   // service with `command -v node`; the exec is swapped for a print of it.
   function handoff(): { status: number | null; out: string } {
     const source = fs.readFileSync(path.join(ROOT, 'nanoclaw.sh'), 'utf8');
-    const start = source.indexOf('# setup.sh may have just installed Node/npm/pnpm');
+    const start = source.indexOf('# setup.sh may have just installed pnpm');
     const end = source.indexOf('exec pnpm --silent run setup:auto "$@"');
     expect(start, 'hand-off section not found in nanoclaw.sh').toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);

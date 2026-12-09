@@ -93,9 +93,11 @@ describe('sudoUpFront', () => {
 });
 
 describe('dockerSudoReason', () => {
-  it('is install when Docker is missing', () => {
+  // A missing Docker is a prerequisite the step reports; setup installs
+  // nothing with sudo.
+  it('is nothing when Docker is missing', () => {
     fixture.hasDocker = false;
-    expect(dockerSudoReason()).toBe('install');
+    expect(dockerSudoReason()).toBeUndefined();
     expect(fixture.spawnSync).not.toHaveBeenCalled();
   });
 

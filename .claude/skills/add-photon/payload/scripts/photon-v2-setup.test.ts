@@ -1,7 +1,11 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PHOTON_API_VERSION, type PhotonApiModule, type PhotonSdkClient } from '../src/channels/photon.js';
-import { validatePhotonV2Credentials, verifyPhotonProject } from './photon-v2-setup.js';
+import { requireAllowedUsers, validatePhotonV2Credentials, verifyPhotonProject } from './photon-v2-setup.js';
 
 describe('photon-v2-setup', () => {
   it('flags legacy Photon 1.0 PHOTON_PROJECT_SECRET when PHOTON_API_KEY is missing', () => {
@@ -28,6 +32,29 @@ describe('photon-v2-setup', () => {
       }),
     ).toThrow(/pho_sk_/);
   });
+
+  it('requires PHOTON_ALLOWED_USERS and rejects the * wildcard', () => {
+    expect(() => requireAllowedUsers(undefined)).toThrow(/PHOTON_ALLOWED_USERS is required but empty/);
+    expect(() => requireAllowedUsers(' , ')).toThrow(/PHOTON_ALLOWED_USERS is required but empty/);
+    expect(() => requireAllowedUsers('*')).toThrow(/no longer accepts "\*"/);
+    expect(() => requireAllowedUsers('+14155550100,*')).toThrow(/no longer accepts "\*"/);
+    expect(requireAllowedUsers('+1 (415) 555-0100, Owner@Example.com')).toEqual(['+14155550100', 'owner@example.com']);
+  });
+
+  // Same entry-point bug scripts/cli-entry-point.test.ts guards: a raw
+  // `file://` + argv[1] comparison skipped main() and exited 0.
+  it('runs the CLI when reached through a symlink in a path with a space', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'nanoclaw photon entry ')));
+    try {
+      const script = join(root, 'photon-v2-setup.ts');
+      symlinkSync(resolve('scripts/photon-v2-setup.ts'), script);
+      const run = spawnSync(resolve('node_modules/.bin/tsx'), [script, 'no-such-subcommand'], { encoding: 'utf8' });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('Unknown subcommand "no-such-subcommand"');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it('verifies project with Photon-Version header and collects resources + shared-line opt-in', async () => {
     let capturedHeaders: Record<string, string> | undefined;

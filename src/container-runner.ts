@@ -1435,6 +1435,9 @@ export function composeSessionSpec(input: ComposeSessionSpecInput): SessionSpec 
 
   const env: Record<string, string> = {
     TZ: containerConfig.timezone ?? TIMEZONE,
+    // Claude Code in the container sends no usage metrics, error reports or
+    // other non-essential requests of its own; only model calls leave.
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     ...mailboxEnvironment,
   };
   // The contributed lane (ContainerSpec.contributedEnv): registry-sourced env,
