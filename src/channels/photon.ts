@@ -808,8 +808,18 @@ export function parsePhotonInboundEvent(
   };
 }
 
+/**
+ * The slash command a user types to pick an option. Trailing punctuation such
+ * as the "…" in "Reject with reason…" is dropped: a phone keyboard can't
+ * easily type it, and the card shows this exact command.
+ */
 export function optionToCommand(option: string): string {
-  return '/' + option.toLowerCase().replace(/\s+/g, '-');
+  const words = option
+    .toLowerCase()
+    .trim()
+    .replace(/[\s\p{P}]+$/u, '')
+    .replace(/\s+/g, '-');
+  return '/' + words;
 }
 
 export function photonReactionEmoji(emoji: string): string {
@@ -1540,7 +1550,9 @@ export function createPhotonV2Adapter(
     const namespacedSender = `photon:${parsed.senderHandle}`;
     const pending = pendingQuestions.get(parsed.platformId);
     if (authorized && pending && finalText.startsWith('/')) {
-      const cmd = finalText.toLowerCase();
+      // Only the first word is the command, so "/reject-with-reason too big"
+      // still picks that option; the host asks for the reason next.
+      const cmd = finalText.toLowerCase().split(/\s+/, 1)[0]!;
       const matched = pending.options.find((o) => optionToCommand(o.label) === cmd);
       if (matched) {
         state.markHandledMessage(parsed.messageId);

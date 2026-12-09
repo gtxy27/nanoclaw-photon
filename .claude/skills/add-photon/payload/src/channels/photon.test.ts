@@ -28,6 +28,7 @@ import {
   chunkText,
   createPhotonV2Adapter,
   normalizePhotonHandle,
+  optionToCommand,
   parseAllowedUsers,
   parsePhotonInboundEvent,
   PHOTON_API_VERSION,
@@ -1291,6 +1292,7 @@ describe('Photon 2.0 adapter inside the host', () => {
         options: [
           { label: 'Approve', value: 'approve' },
           { label: 'Reject', value: 'reject' },
+          { label: 'Reject with reason…', value: 'reject_with_reason' },
         ],
       }),
       undefined,
@@ -1301,6 +1303,53 @@ describe('Photon 2.0 adapter inside the host', () => {
     socket.fire('delivery', ownerInbound, { seq: 1 });
     await vi.waitFor(() => expect(actions).toHaveLength(1));
     expect(actions[0]).toEqual({ questionId: 'approval-1', value: 'approve', userId: 'photon:+14155550100' });
+  });
+
+  it('answers an approval card from a typeable command, with or without trailing text', async () => {
+    expect(optionToCommand('Reject with reason…')).toBe('/reject-with-reason');
+    expect(optionToCommand('Approve')).toBe('/approve');
+
+    await initWiredDb(['+14155550100']);
+    const { socket, actions } = await startHostAdapter();
+    const mg = await ensureUserDm('photon:+14155550100');
+    await createChannelDeliveryAdapter().deliver(
+      'photon',
+      mg!.platform_id,
+      null,
+      'chat',
+      JSON.stringify({
+        type: 'ask_question',
+        questionId: 'approval-2',
+        title: 'Install packages',
+        question: 'Allow ffmpeg?',
+        options: [
+          { label: 'Approve', value: 'approve' },
+          { label: 'Reject with reason…', value: 'reject_with_reason' },
+        ],
+      }),
+      undefined,
+      'photon',
+      'card-2',
+    );
+
+    socket.fire(
+      'delivery',
+      directMessage({
+        id: 'pho_msg_owner_reason',
+        platform: 'imessage',
+        from: '+14155550100',
+        spaceId: 'pho_spc_owner',
+        agentUserId: 'pho_usr_agent_im',
+        content: { type: 'text', format: 'plain', text: '/Reject-with-reason too big' },
+      }),
+      { seq: 1 },
+    );
+    await vi.waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toEqual({
+      questionId: 'approval-2',
+      value: 'reject_with_reason',
+      userId: 'photon:+14155550100',
+    });
   });
 
   it('opens the owner DM on a platform the owner has already written on', async () => {
