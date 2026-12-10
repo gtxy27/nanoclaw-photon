@@ -76,7 +76,7 @@ To stop it: `kill "$(cat nanoclaw.pid)"`. `bash setup/lib/restart.sh` restarts i
 
 ## 3. Send your first message
 
-- **iMessage (shared line)**: Photon assigns an agent number to each paired phone or Apple ID email. List that paired handle in `PHOTON_ALLOWED_USERS`, then send **one iMessage** from it to the assigned number to complete opt-in; NanoClaw marks it read, shows typing, and replies in the same thread.
+- **iMessage (shared line)**: Photon assigns an agent number to each paired phone or Apple ID email. List that paired handle in `PHOTON_ALLOWED_USERS`, then send **one iMessage** from it to the assigned number to complete opt-in; NanoClaw shows typing and replies in the same thread.
 - **iMessage (dedicated line), SMS, WhatsApp Business, Telegram, Email**: Message your project's number, Telegram bot, or verified email domain from a handle listed in `PHOTON_ALLOWED_USERS`. NanoClaw checkpoints its Photon stream cursor in `data/photon-v2-state.json` and resumes automatically across restarts.
 
 ## Change `.env` later

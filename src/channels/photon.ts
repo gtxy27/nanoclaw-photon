@@ -207,12 +207,12 @@ export interface PhotonSdkClient {
     }): Promise<PhotonAttachmentMeta>;
     getAttachment(input: { path: { id: string; attachmentId: string } }): Promise<PhotonAttachmentMeta>;
     downloadAttachment(input: { path: { id: string; attachmentId: string } }): Promise<Blob>;
-    setSpaceTyping(input: {
+    /**
+     * Marks a whole Space read, iMessage's read receipt. @photon-ai/api has it
+     * from 0.12.0; the pinned 0.9.0 does not.
+     */
+    markSpaceRead?(input: {
       path: { id: string; spaceId: string };
-      body: { senderId: string; typing: boolean };
-    }): Promise<unknown>;
-    markMessageRead(input: {
-      path: { id: string; messageId: string };
       headers: { 'idempotency-key': string };
     }): Promise<unknown>;
     createOrGetUser(input: {
@@ -1468,6 +1468,29 @@ export function createPhotonV2Adapter(
     });
   }
 
+  /**
+   * iMessage reads a whole Space. Every other platform reads one message with
+   * `message.read` content. Without `markSpaceRead` in the installed SDK, an
+   * iMessage gets no read receipt.
+   */
+  async function sendReadReceipt(api: PhotonSdkClient, parsed: ParsedPhotonInbound): Promise<void> {
+    const headers = { 'idempotency-key': `nanoclaw-read:${parsed.messageId}` };
+    if (parsed.platform === 'imessage') {
+      await api.projects.markSpaceRead?.({ path: { id: config.projectId, spaceId: parsed.spaceId }, headers });
+      return;
+    }
+    await api.projects.sendMessage({
+      path: { id: config.projectId },
+      headers,
+      body: {
+        spaceId: parsed.spaceId,
+        senderId: parsed.agentUserId,
+        parentMessageId: parsed.messageId,
+        content: { type: 'message.read' },
+      },
+    });
+  }
+
   async function handlePhotonDelivery(rawEvent: unknown): Promise<void> {
     const parsed = parsePhotonInboundEvent(rawEvent, config.platforms);
     if (!parsed) return;
@@ -1496,22 +1519,17 @@ export function createPhotonV2Adapter(
       unauthorizedRoutes.delete(parsed.platformId);
       rememberConversation(parsed.platformId, inboundRecord(parsed));
 
-      // Best-effort read receipt where supported (iMessage / WhatsApp / Telegram); not awaited.
+      // Best-effort read receipt; not awaited.
       if (client) {
-        void client.projects
-          .markMessageRead({
-            path: { id: config.projectId, messageId: parsed.messageId },
-            headers: { 'idempotency-key': `nanoclaw-read:${parsed.messageId}` },
-          })
-          .catch((err) => {
-            const code = extractProblemCode(err);
-            if (!code || !NON_FATAL_SIGNAL_CODES.has(code)) {
-              log.debug('Photon: markMessageRead failed', {
-                messageId: parsed.messageId,
-                err: describePhotonError(err),
-              });
-            }
-          });
+        void sendReadReceipt(client, parsed).catch((err) => {
+          const code = extractProblemCode(err);
+          if (!code || !NON_FATAL_SIGNAL_CODES.has(code)) {
+            log.debug('Photon: read receipt failed', {
+              messageId: parsed.messageId,
+              err: describePhotonError(err),
+            });
+          }
+        });
       }
 
       for (const ref of parsed.attachments.slice(0, MAX_INBOUND_ATTACHMENTS_PER_MESSAGE)) {
@@ -1929,9 +1947,14 @@ export function createPhotonV2Adapter(
       if (!client || shuttingDown) return;
       try {
         await withConversation(platformId, async (conversation) => {
-          await client!.projects.setSpaceTyping({
-            path: { id: config.projectId, spaceId: conversation.spaceId },
-            body: { senderId: conversation.agentUserId, typing: true },
+          await client!.projects.sendMessage({
+            path: { id: config.projectId },
+            headers: { 'idempotency-key': `nanoclaw-typing:${randomUUID()}` },
+            body: {
+              spaceId: conversation.spaceId,
+              senderId: conversation.agentUserId,
+              content: { type: 'typing', active: true },
+            },
           });
         });
       } catch (err) {
